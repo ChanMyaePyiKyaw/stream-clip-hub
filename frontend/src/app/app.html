@@ -1,0 +1,28 @@
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="row">
+      <div class="brand">StreamClip Hub</div>
+      <span
+        class="badge"
+        [style.borderColor]="
+          hub.connectionState() === 'connected'
+            ? 'var(--success)'
+            : hub.connectionState() === 'reconnecting'
+              ? 'var(--warning)'
+              : 'var(--border)'
+        "
+      >
+        Live Sync: {{ hub.connectionState() }}
+      </span>
+    </div>
+    <nav class="nav">
+      <a routerLink="/streamer" routerLinkActive="active">Streamer Portal</a>
+      <a routerLink="/editor" routerLinkActive="active">Editor Queue</a>
+      <a routerLink="/mod" routerLinkActive="active">Mod Remote</a>
+    </nav>
+  </div>
+</header>
+
+<main class="page-shell">
+  <router-outlet />
+</main>

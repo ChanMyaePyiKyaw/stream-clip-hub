@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="StreamClip.Api/StreamClip.Api.csproj" />
+  <Project Path="StreamClip.Companion/StreamClip.Companion.csproj" />
+  <Project Path="StreamClip.Core/StreamClip.Core.csproj" />
+  <Project Path="StreamClip.Infrastructure/StreamClip.Infrastructure.csproj" />
+</Solution>

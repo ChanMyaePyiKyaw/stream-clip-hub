@@ -1,0 +1,21 @@
+# .NET
+**/bin/
+**/obj/
+*.user
+*.suo
+.vs/
+
+# Angular / Node
+frontend/node_modules/
+frontend/dist/
+frontend/.angular/
+
+# Local uploads / media test files
+*.mp4
+*.mkv
+*.mov
+local-storage/
+
+# Environment / secrets
+.env
+appsettings.Production.json
