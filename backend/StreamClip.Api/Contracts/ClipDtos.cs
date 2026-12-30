@@ -65,7 +65,16 @@ public record AiReviewCheckDto(
 public record AnalyzeVodRequest(
     string YouTubeUrl,
     string? CompanionKey = null,
-    string? Language = "my");
+    string? Language = "my",
+    int? StartSeconds = null,
+    int? EndSeconds = null);
+
+public record AiStatusDto(
+    bool GeminiConfigured,
+    string PrimaryModel,
+    IReadOnlyList<string> FallbackModels,
+    bool EnableDemoFallback,
+    bool FfmpegAvailable);
 
 public record VodHighlightSuggestionDto(
     int StartSeconds,

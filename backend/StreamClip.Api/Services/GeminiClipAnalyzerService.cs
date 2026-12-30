@@ -34,6 +34,18 @@ public sealed class GeminiClipAnalyzerService(
 
     public bool IsFfmpegAvailable => FfmpegAvailable.Value;
 
+    public AiStatusDto GetStatus()
+    {
+        var hasKey = !string.IsNullOrWhiteSpace(config["Gemini:ApiKey"]);
+        var models = ResolveModels();
+        return new AiStatusDto(
+            GeminiConfigured: hasKey,
+            PrimaryModel: models.FirstOrDefault() ?? "gemini-3-flash-preview",
+            FallbackModels: models.Skip(1).ToList(),
+            EnableDemoFallback: config.GetValue("Gemini:EnableDemoFallback", true),
+            FfmpegAvailable: IsFfmpegAvailable);
+    }
+
     public async Task<ClipItem?> AnalyzeRawClipAsync(
         Guid clipId,
         bool force = false,
@@ -417,7 +429,7 @@ public sealed class GeminiClipAnalyzerService(
         AnalyzeVodRequest request,
         CancellationToken ct = default)
     {
-        var normalizedUrl = NormalizeYoutubeUrl(request.YouTubeUrl);
+        var (canonicalUrl, urlTimestampSeconds) = NormalizeYoutubeUrl(request.YouTubeUrl);
         var apiKey = config["Gemini:ApiKey"]?.Trim();
         var enableDemoFallback = config.GetValue("Gemini:EnableDemoFallback", true);
         var lang = string.Equals(request.Language, "en", StringComparison.OrdinalIgnoreCase) ? "en" : "my";
@@ -429,7 +441,26 @@ public sealed class GeminiClipAnalyzerService(
                 throw new InvalidOperationException("Gemini:ApiKey is not configured.");
             }
 
-            return BuildDemoVodHighlights(normalizedUrl, lang);
+            return BuildDemoVodHighlights(canonicalUrl, lang, fallbackReason: null);
+        }
+
+        // Bound scan window + low FPS to stay comfortably under Free Tier 1M context / TPM limits on long gaming VODs.
+        int startSec;
+        int endSec;
+        if (request.StartSeconds.HasValue || request.EndSeconds.HasValue)
+        {
+            startSec = Math.Max(0, request.StartSeconds ?? 0);
+            endSec = Math.Max(startSec + 60, request.EndSeconds ?? (startSec + 1800));
+        }
+        else if (urlTimestampSeconds is > 0)
+        {
+            startSec = Math.Max(0, urlTimestampSeconds.Value - 300);
+            endSec = urlTimestampSeconds.Value + 1200;
+        }
+        else
+        {
+            startSec = 0;
+            endSec = 1800;
         }
 
         var models = ResolveModels();
@@ -437,20 +468,57 @@ public sealed class GeminiClipAnalyzerService(
             ? "Write titles, reasons, and summary in concise English."
             : "Write titles, reasons, and summary in natural spoken Burmese mixed with clear English gaming/stream terms.";
 
+        var windowLabel = $"{FormatTimestamp(startSec)} - {FormatTimestamp(endSec)}";
         var prompt = $$"""
-            Watch this public YouTube gaming/livestream VOD and identify the top 4 to 6 viral short-form highlight moments (TikTok / Reels / Shorts worthy).
+            Watch this public YouTube gaming/livestream VOD segment ({{windowLabel}}) and identify the top 4 to 6 viral short-form highlight moments (TikTok / Reels / Shorts worthy).
             {{languageInstruction}}
 
             For each highlight return:
-            - `startSeconds`: integer start second in the VOD
-            - `endSeconds`: integer end second in the VOD (20-60s duration)
+            - `startSeconds`: integer start second in the full VOD (within {{startSec}}..{{endSec}})
+            - `endSeconds`: integer end second in the full VOD (20-60s duration)
             - `timestampRange`: formatted "MM:SS - MM:SS" (or "HH:MM:SS - HH:MM:SS" if over 1 hour)
             - `title`: catchy short clip title
             - `reason`: why this moment is exciting, funny, or viral
             - `confidenceLabel`: "High" | "Medium"
             """;
 
-        var requestBody = new
+        var responseSchema = new
+        {
+            type = "OBJECT",
+            properties = new
+            {
+                summary = new { type = "STRING" },
+                highlights = new
+                {
+                    type = "ARRAY",
+                    items = new
+                    {
+                        type = "OBJECT",
+                        properties = new
+                        {
+                            startSeconds = new { type = "INTEGER" },
+                            endSeconds = new { type = "INTEGER" },
+                            timestampRange = new { type = "STRING" },
+                            title = new { type = "STRING" },
+                            reason = new { type = "STRING" },
+                            confidenceLabel = new { type = "STRING" }
+                        },
+                        required = new[]
+                        {
+                            "startSeconds",
+                            "endSeconds",
+                            "timestampRange",
+                            "title",
+                            "reason",
+                            "confidenceLabel"
+                        }
+                    }
+                }
+            },
+            required = new[] { "summary", "highlights" }
+        };
+
+        object BuildVodRequestBody(bool includeVideoMetadata) => new
         {
             contents = new[]
             {
@@ -459,13 +527,27 @@ public sealed class GeminiClipAnalyzerService(
                     role = "user",
                     parts = new object[]
                     {
-                        new
-                        {
-                            file_data = new
+                        includeVideoMetadata
+                            ? new
                             {
-                                file_uri = normalizedUrl
+                                file_data = new
+                                {
+                                    file_uri = canonicalUrl
+                                },
+                                video_metadata = new
+                                {
+                                    start_offset = $"{startSec}s",
+                                    end_offset = $"{endSec}s",
+                                    fps = 0.5
+                                }
                             }
-                        },
+                            : new
+                            {
+                                file_data = new
+                                {
+                                    file_uri = canonicalUrl
+                                }
+                            },
                         new { text = prompt }
                     }
                 }
@@ -473,48 +555,36 @@ public sealed class GeminiClipAnalyzerService(
             generationConfig = new
             {
                 temperature = 0.4,
+                mediaResolution = "MEDIA_RESOLUTION_LOW",
                 responseMimeType = "application/json",
-                responseSchema = new
-                {
-                    type = "OBJECT",
-                    properties = new
-                    {
-                        summary = new { type = "STRING" },
-                        highlights = new
-                        {
-                            type = "ARRAY",
-                            items = new
-                            {
-                                type = "OBJECT",
-                                properties = new
-                                {
-                                    startSeconds = new { type = "INTEGER" },
-                                    endSeconds = new { type = "INTEGER" },
-                                    timestampRange = new { type = "STRING" },
-                                    title = new { type = "STRING" },
-                                    reason = new { type = "STRING" },
-                                    confidenceLabel = new { type = "STRING" }
-                                },
-                                required = new[]
-                                {
-                                    "startSeconds",
-                                    "endSeconds",
-                                    "timestampRange",
-                                    "title",
-                                    "reason",
-                                    "confidenceLabel"
-                                }
-                            }
-                        }
-                    },
-                    required = new[] { "summary", "highlights" }
-                }
+                responseSchema
             }
         };
 
         try
         {
-            var (jsonText, activeModel) = await SendGeminiJsonRequestAsync(apiKey, models, requestBody, ct);
+            string jsonText;
+            string activeModel;
+            try
+            {
+                (jsonText, activeModel) = await SendGeminiJsonRequestAsync(
+                    apiKey,
+                    models,
+                    BuildVodRequestBody(includeVideoMetadata: true),
+                    ct,
+                    timeoutOverrideSeconds: 95);
+            }
+            catch (HttpRequestException ex) when (ex.Message.Contains("400", StringComparison.Ordinal))
+            {
+                logger.LogWarning(ex, "Gemini VOD request with video_metadata returned 400; retrying without video_metadata.");
+                (jsonText, activeModel) = await SendGeminiJsonRequestAsync(
+                    apiKey,
+                    models,
+                    BuildVodRequestBody(includeVideoMetadata: false),
+                    ct,
+                    timeoutOverrideSeconds: 95);
+            }
+
             var parsed = JsonSerializer.Deserialize<VodAnalysisPayload>(jsonText, JsonOptions)
                 ?? throw new InvalidOperationException("Failed to deserialize Gemini VOD highlights.");
 
@@ -539,7 +609,7 @@ public sealed class GeminiClipAnalyzerService(
                 .ToList();
 
             return new AnalyzeVodResponseDto(
-                normalizedUrl,
+                canonicalUrl,
                 IsDemoMode: false,
                 ModelUsed: activeModel,
                 Summary: parsed.Summary?.Trim() ?? string.Empty,
@@ -547,8 +617,8 @@ public sealed class GeminiClipAnalyzerService(
         }
         catch (Exception ex) when (enableDemoFallback && !ct.IsCancellationRequested)
         {
-            logger.LogWarning(ex, "Gemini VOD highlight analysis failed for {Url}; returning Demo fallback.", normalizedUrl);
-            return BuildDemoVodHighlights(normalizedUrl, lang);
+            logger.LogWarning(ex, "Gemini VOD highlight analysis failed for {Url}; returning Demo fallback.", canonicalUrl);
+            return BuildDemoVodHighlights(canonicalUrl, lang, fallbackReason: ex.Message);
         }
     }
 
@@ -587,9 +657,11 @@ public sealed class GeminiClipAnalyzerService(
         string apiKey,
         List<string> modelsToTry,
         object requestBody,
-        CancellationToken ct)
+        CancellationToken ct,
+        int? timeoutOverrideSeconds = null)
     {
-        var timeoutSeconds = Math.Clamp(config.GetValue("Gemini:RequestTimeoutSeconds", 45), 10, 120);
+        var timeoutSeconds = timeoutOverrideSeconds
+            ?? Math.Clamp(config.GetValue("Gemini:RequestTimeoutSeconds", 45), 10, 120);
         Exception? lastError = null;
 
         foreach (var candidateModel in modelsToTry)
@@ -629,8 +701,12 @@ public sealed class GeminiClipAnalyzerService(
                     }
 
                     var statusCode = (int)resp.StatusCode;
+                    var detail = ExtractGeminiErrorMessage(bodyText);
                     logger.LogWarning("Gemini model {Model} returned {StatusCode}: {Body}", candidateModel, statusCode, bodyText);
-                    lastError = new HttpRequestException($"Gemini API returned {statusCode}");
+                    lastError = new HttpRequestException(
+                        string.IsNullOrWhiteSpace(detail)
+                            ? $"Gemini API returned {statusCode} ({candidateModel})"
+                            : $"Gemini API {statusCode} ({candidateModel}): {detail}");
 
                     // Exponential backoff for transient 429/503 rate limits before falling back to next model.
                     if (statusCode is 429 or 503 && attempt < 2)
@@ -640,7 +716,7 @@ public sealed class GeminiClipAnalyzerService(
                         continue;
                     }
 
-                    if (statusCode is not (404 or 429 or 500 or 502 or 503 or 504))
+                    if (statusCode is not (400 or 404 or 429 or 500 or 502 or 503 or 504))
                     {
                         throw lastError;
                     }
@@ -908,7 +984,10 @@ public sealed class GeminiClipAnalyzerService(
             CheckedAt: DateTimeOffset.UtcNow);
     }
 
-    private static AnalyzeVodResponseDto BuildDemoVodHighlights(string youtubeUrl, string lang)
+    private static AnalyzeVodResponseDto BuildDemoVodHighlights(
+        string youtubeUrl,
+        string lang,
+        string? fallbackReason)
     {
         var isEn = lang == "en";
         var highlights = new List<VodHighlightSuggestionDto>
@@ -942,9 +1021,20 @@ public sealed class GeminiClipAnalyzerService(
                 ConfidenceLabel: "Medium")
         };
 
-        var summary = isEn
-            ? "Demo VOD scan found 3 highlight moments. Configure Gemini__ApiKey for live multimodal YouTube VOD analysis."
-            : "Demo VOD စစ်ဆေးမှုဖြင့် Highlight ၃ ခု တွေ့ရှိပါသည် — တကယ့် YouTube VOD AI စစ်ဆေးရန် Gemini__ApiKey ထည့်သွင်းပါ။";
+        string summary;
+        if (!string.IsNullOrWhiteSpace(fallbackReason))
+        {
+            var shortReason = Truncate(fallbackReason, 180);
+            summary = isEn
+                ? $"Live Gemini returned an error ({shortReason}) — showing Demo fallback. Try scanning a shorter 20–30 min window."
+                : $"Live Gemini AI စစ်ဆေးမှု မအောင်မြင်ပါ ({shortReason}) — Demo fallback ပြသထားပါသည်။ မိနစ် ၂၀–၃၀ အပိုင်းလိုက်ခွဲစစ်ကြည့်ပါ။";
+        }
+        else
+        {
+            summary = isEn
+                ? "Demo VOD scan found 3 highlight moments. Configure Gemini__ApiKey for live multimodal YouTube VOD analysis."
+                : "Demo VOD စစ်ဆေးမှုဖြင့် Highlight ၃ ခု တွေ့ရှိပါသည် — တကယ့် YouTube VOD AI စစ်ဆေးရန် Gemini__ApiKey ထည့်သွင်းပါ။";
+        }
 
         return new AnalyzeVodResponseDto(
             youtubeUrl,
@@ -954,7 +1044,7 @@ public sealed class GeminiClipAnalyzerService(
             Highlights: highlights);
     }
 
-    private static string NormalizeYoutubeUrl(string rawUrl)
+    private static (string CanonicalUrl, int? UrlTimestampSeconds) NormalizeYoutubeUrl(string rawUrl)
     {
         if (string.IsNullOrWhiteSpace(rawUrl))
         {
@@ -975,7 +1065,93 @@ public sealed class GeminiClipAnalyzerService(
             throw new ArgumentException("Only public youtube.com or youtu.be URLs are supported.");
         }
 
-        return uri.ToString();
+        int? timestampSeconds = null;
+        string? videoId = null;
+
+        var queryPairs = uri.Query.TrimStart('?')
+            .Split('&', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var pair in queryPairs)
+        {
+            var kv = pair.Split('=', 2);
+            if (kv.Length != 2) continue;
+            var key = Uri.UnescapeDataString(kv[0]);
+            var val = Uri.UnescapeDataString(kv[1]);
+            if (key.Equals("v", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(val))
+            {
+                videoId = val;
+            }
+            else if (key.Equals("t", StringComparison.OrdinalIgnoreCase))
+            {
+                timestampSeconds = ParseYoutubeTimestampSeconds(val);
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(videoId))
+        {
+            var segments = uri.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (host.Equals("youtu.be", StringComparison.Ordinal) && segments.Length >= 1)
+            {
+                videoId = segments[0];
+            }
+            else if (segments.Length >= 2 && segments[0] is "live" or "shorts" or "embed")
+            {
+                videoId = segments[1];
+            }
+        }
+
+        var canonical = !string.IsNullOrWhiteSpace(videoId)
+            ? $"https://www.youtube.com/watch?v={videoId}"
+            : uri.ToString();
+
+        return (canonical, timestampSeconds);
+    }
+
+    private static int? ParseYoutubeTimestampSeconds(string raw)
+    {
+        var trimmed = raw.Trim().TrimEnd('s', 'S');
+        if (int.TryParse(trimmed, out var plainSeconds) && plainSeconds >= 0)
+        {
+            return plainSeconds;
+        }
+
+        var match = System.Text.RegularExpressions.Regex.Match(
+            raw.Trim(),
+            @"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var h = match.Groups[1].Success ? int.Parse(match.Groups[1].Value) : 0;
+        var m = match.Groups[2].Success ? int.Parse(match.Groups[2].Value) : 0;
+        var s = match.Groups[3].Success ? int.Parse(match.Groups[3].Value) : 0;
+        var total = (h * 3600) + (m * 60) + s;
+        return total > 0 ? total : null;
+    }
+
+    private static string? ExtractGeminiErrorMessage(string bodyText)
+    {
+        if (string.IsNullOrWhiteSpace(bodyText))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(bodyText);
+            if (doc.RootElement.TryGetProperty("error", out var err) &&
+                err.TryGetProperty("message", out var msg))
+            {
+                return msg.GetString();
+            }
+        }
+        catch
+        {
+            // Ignore non-JSON error bodies.
+        }
+
+        return null;
     }
 
     private static string NormalizeSrt(string? srt, string? fallbackTitle)

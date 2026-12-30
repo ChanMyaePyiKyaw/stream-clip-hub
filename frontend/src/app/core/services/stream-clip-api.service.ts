@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 import { getApiOrigin } from '../config/app-config';
 import {
+  AiStatusDto,
   AnalyzeVodResponseDto,
   ChannelDto,
   ClipItemDto,
@@ -85,10 +86,16 @@ export class StreamClipApiService {
     );
   }
 
+  getAiStatus(): Observable<AiStatusDto> {
+    return this.http.get<AiStatusDto>(`${this.baseUrl}/clips/ai-status`);
+  }
+
   analyzeYoutubeVod(payload: {
     youTubeUrl: string;
     companionKey?: string;
     language?: string;
+    startSeconds?: number;
+    endSeconds?: number;
   }): Observable<AnalyzeVodResponseDto> {
     return this.http.post<AnalyzeVodResponseDto>(`${this.baseUrl}/clips/analyze-vod`, payload);
   }

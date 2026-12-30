@@ -353,6 +353,13 @@ public class ClipsController(
         return File(bytes, "application/x-subrip; charset=utf-8", $"streamclip-{clipId:N}.srt");
     }
 
+    /// <summary>Returns whether Gemini API key and FFmpeg are configured on the server (never exposes secrets).</summary>
+    [HttpGet("ai-status")]
+    public ActionResult<AiStatusDto> GetAiStatus()
+    {
+        return Ok(aiAnalyzer.GetStatus());
+    }
+
     /// <summary>Scans a public YouTube VOD URL with Gemini multimodal AI to suggest highlight timestamps.</summary>
     [HttpPost("analyze-vod")]
     public async Task<ActionResult<AnalyzeVodResponseDto>> AnalyzeYoutubeVod(

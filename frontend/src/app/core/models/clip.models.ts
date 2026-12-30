@@ -96,6 +96,14 @@ export interface AnalyzeVodResponseDto {
   highlights: VodHighlightSuggestionDto[];
 }
 
+export interface AiStatusDto {
+  geminiConfigured: boolean;
+  primaryModel: string;
+  fallbackModels: string[];
+  enableDemoFallback: boolean;
+  ffmpegAvailable: boolean;
+}
+
 export interface ClipItemDto {
   id: string;
   streamSessionId: string;

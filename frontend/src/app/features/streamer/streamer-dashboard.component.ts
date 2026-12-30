@@ -5,6 +5,7 @@ import { FormsModule } from '@angular/forms';
 import { forkJoin, map } from 'rxjs';
 import { I18nService } from '../../core/i18n/i18n.service';
 import {
+  AiStatusDto,
   AnalyzeVodResponseDto,
   ChannelDto,
   ClipItemDto,
@@ -167,11 +168,22 @@ type StreamerFilter = 'ALL' | 'PendingReview' | 'ChangesRequested' | 'Approved' 
           <h3 class="section-title">🎬 {{ i18n.t().vodFinderTitle }}</h3>
           <div class="muted">{{ i18n.t().vodFinderSub }}</div>
         </div>
-        @if (vodResult(); as res) {
-          <span class="badge">
-            {{ res.isDemoMode ? i18n.t().aiBadgeDemo : i18n.t().aiBadgeLive }} · {{ res.modelUsed }}
-          </span>
-        }
+        <div class="row" style="gap: 6px">
+          @if (aiStatus(); as st) {
+            <span
+              class="badge"
+              [style.borderColor]="st.geminiConfigured ? 'rgba(16, 185, 129, 0.5)' : 'var(--border)'"
+            >
+              <span class="dot" [class.dot-online]="st.geminiConfigured"></span>
+              {{ st.geminiConfigured ? i18n.t().vodAiReady : i18n.t().vodAiNotSet }}
+            </span>
+          }
+          @if (vodResult(); as res) {
+            <span class="badge">
+              {{ res.isDemoMode ? i18n.t().aiBadgeDemo : i18n.t().aiBadgeLive }} · {{ res.modelUsed }}
+            </span>
+          }
+        </div>
       </div>
 
       <div class="row" style="margin-top: 12px">
@@ -180,6 +192,22 @@ type StreamerFilter = 'ALL' | 'PendingReview' | 'ChangesRequested' | 'Approved' 
           style="flex: 1; min-width: 240px"
           [(ngModel)]="vodUrl"
           [placeholder]="i18n.t().vodUrlPlaceholder"
+        />
+        <input
+          class="input"
+          style="width: 135px"
+          type="number"
+          min="0"
+          [(ngModel)]="vodFromMinutes"
+          [placeholder]="i18n.t().vodFromMinPlaceholder"
+        />
+        <input
+          class="input"
+          style="width: 135px"
+          type="number"
+          min="1"
+          [(ngModel)]="vodToMinutes"
+          [placeholder]="i18n.t().vodToMinPlaceholder"
         />
         <button
           type="button"
@@ -497,6 +525,9 @@ export class StreamerDashboardComponent implements OnInit {
   readonly statusMessage = signal('');
 
   vodUrl = '';
+  vodFromMinutes: number | null = null;
+  vodToMinutes: number | null = null;
+  readonly aiStatus = signal<AiStatusDto | null>(null);
   readonly vodBusy = signal(false);
   readonly vodError = signal('');
   readonly vodResult = signal<AnalyzeVodResponseDto | null>(null);
@@ -591,6 +622,10 @@ export class StreamerDashboardComponent implements OnInit {
     });
 
     this.api.getClips().subscribe((clips) => this.clips.set(clips));
+    this.api.getAiStatus().subscribe({
+      next: (st) => this.aiStatus.set(st),
+      error: () => this.aiStatus.set(null),
+    });
   }
 
   createChannel(): void {
@@ -732,6 +767,14 @@ export class StreamerDashboardComponent implements OnInit {
         youTubeUrl: url,
         companionKey: this.channels()[0]?.companionKey,
         language: this.i18n.lang(),
+        startSeconds:
+          this.vodFromMinutes !== null && this.vodFromMinutes >= 0
+            ? Math.floor(this.vodFromMinutes * 60)
+            : undefined,
+        endSeconds:
+          this.vodToMinutes !== null && this.vodToMinutes > 0
+            ? Math.floor(this.vodToMinutes * 60)
+            : undefined,
       })
       .subscribe({
         next: (res) => {
