@@ -185,7 +185,13 @@ import { statusBadgeClass } from '../../core/utils/clip-ui.utils';
                     (click)="uploadEdited(clip.id)"
                     [disabled]="!selectedFiles[clip.id] || uploadingId() === clip.id"
                   >
-                    {{ uploadingId() === clip.id ? i18n.t().uploading : i18n.t().submitReviewBtn }}
+                    {{
+                      uploadingId() === clip.id
+                        ? (uploadProgress() !== null
+                            ? i18n.t().uploadingPercent.replace('{pct}', uploadProgress()!.toString())
+                            : i18n.t().finalizingUpload)
+                        : i18n.t().submitReviewBtn
+                    }}
                   </button>
                   @if (clip.hasEditedClip) {
                     <button
@@ -269,6 +275,7 @@ export class EditorDashboardComponent implements OnInit {
   readonly allClips = signal<ClipItemDto[]>([]);
   readonly filterStatus = signal<ClipStatus | ''>('');
   readonly uploadingId = signal<string | null>(null);
+  readonly uploadProgress = signal<number | null>(null);
   readonly analyzingRawId = signal<string | null>(null);
   readonly analyzingEditedId = signal<string | null>(null);
   selectedFiles: Record<string, File | undefined> = {};
@@ -310,14 +317,21 @@ export class EditorDashboardComponent implements OnInit {
       return;
     }
     this.uploadingId.set(clipId);
-    this.api.uploadEditedClip(clipId, file).subscribe({
-      next: () => {
-        this.uploadingId.set(null);
-        delete this.selectedFiles[clipId];
-        this.loadClips();
-      },
-      error: () => this.uploadingId.set(null),
-    });
+    this.uploadProgress.set(0);
+    this.api
+      .uploadEditedClip(clipId, file, (pct) => this.uploadProgress.set(pct))
+      .subscribe({
+        next: () => {
+          this.uploadingId.set(null);
+          this.uploadProgress.set(null);
+          delete this.selectedFiles[clipId];
+          this.loadClips();
+        },
+        error: () => {
+          this.uploadingId.set(null);
+          this.uploadProgress.set(null);
+        },
+      });
   }
 
   analyzeRaw(clipId: string, force: boolean): void {

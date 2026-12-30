@@ -40,6 +40,10 @@ const MESSAGES = {
     clipTitlePlaceholder: 'Clip ခေါင်းစဉ် (ဥပမာ - 1v4 Savage Clutch)',
     uploadRawBtn: 'Raw Clip တင်မည်',
     uploadingRaw: 'တင်နေပါသည်...',
+    uploadingPercent: 'တင်နေပါသည်... {pct}%',
+    finalizingUpload: 'AI စစ်ဆေးပြီး သိမ်းဆည်းနေသည်...',
+    storageModeR2: 'သိုလှောင်မှု: Cloudflare R2 (Direct)',
+    storageModeLocal: 'သိုလှောင်မှု: Local Disk',
     uploadSuccess: 'တင်ပြီးပါပြီ! Editor တန်းစီစာရင်းထဲ ရောက်သွားပါပြီ။',
     uploadFailed: 'တင်မရပါ။ ဖိုင်အရွယ်အစား (.mp4/.mov/.mkv/.webm) နှင့် API ကို စစ်ဆေးပါ။',
 
@@ -185,6 +189,10 @@ const MESSAGES = {
     clipTitlePlaceholder: 'Clip title (e.g. 1v4 Savage Clutch)',
     uploadRawBtn: 'Upload Raw Clip',
     uploadingRaw: 'Uploading...',
+    uploadingPercent: 'Uploading... {pct}%',
+    finalizingUpload: 'Finalizing & analyzing...',
+    storageModeR2: 'Storage: Cloudflare R2 (Direct)',
+    storageModeLocal: 'Storage: Local Disk',
     uploadSuccess: 'Uploaded! Your editor can now preview and download it.',
     uploadFailed: 'Upload failed. Verify file format (.mp4/.mov/.mkv/.webm) and API status.',
 

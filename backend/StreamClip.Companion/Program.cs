@@ -272,13 +272,66 @@ static async Task UploadClipAsync(HttpClient http, Guid clipId, string filePath,
     // Wait briefly if OBS is still finalizing file locks.
     await WaitForFileReadableAsync(filePath, cancellationToken);
 
+    var fileName = Path.GetFileName(filePath);
+    var fileSizeBytes = new FileInfo(filePath).Length;
+    var contentType = ResolveVideoContentType(filePath);
+
+    var presignResp = await http.PostAsJsonAsync("api/clips/presign-raw", new
+    {
+        clipId,
+        fileName,
+        contentType,
+        fileSizeBytes
+    }, cancellationToken);
+
+    if (presignResp.IsSuccessStatusCode)
+    {
+        var presign = await presignResp.Content.ReadFromJsonAsync<PresignedUploadResponse>(cancellationToken: cancellationToken);
+        if (presign is { PresignedEnabled: true } &&
+            !string.IsNullOrWhiteSpace(presign.UploadUrl) &&
+            !string.IsNullOrWhiteSpace(presign.StorageKey))
+        {
+            Console.WriteLine($"[Upload] Uploading {fileSizeBytes / 1024} KB directly to Cloudflare R2...");
+            using var r2Http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+            await using var r2Stream = File.OpenRead(filePath);
+            using var putContent = new StreamContent(r2Stream);
+            putContent.Headers.ContentType = new MediaTypeHeaderValue(
+                string.IsNullOrWhiteSpace(presign.ContentType) ? contentType : presign.ContentType);
+            putContent.Headers.ContentLength = fileSizeBytes;
+
+            using var putResp = await r2Http.PutAsync(presign.UploadUrl, putContent, cancellationToken);
+            if (!putResp.IsSuccessStatusCode)
+            {
+                var putErr = await putResp.Content.ReadAsStringAsync(cancellationToken);
+                throw new InvalidOperationException($"Direct R2 upload failed ({(int)putResp.StatusCode}): {putErr}");
+            }
+
+            var completeResp = await http.PostAsJsonAsync("api/clips/complete-raw", new
+            {
+                clipId,
+                storageKey = presign.StorageKey,
+                fileName,
+                fileSizeBytes
+            }, cancellationToken);
+
+            if (!completeResp.IsSuccessStatusCode)
+            {
+                var completeBody = await completeResp.Content.ReadAsStringAsync(cancellationToken);
+                throw new InvalidOperationException($"Complete-raw returned {(int)completeResp.StatusCode}: {completeBody}");
+            }
+
+            Console.WriteLine($"[Upload] Direct R2 upload completed ({fileSizeBytes / 1024} KB).");
+            return;
+        }
+    }
+
     using var form = new MultipartFormDataContent();
     form.Add(new StringContent(clipId.ToString()), "clipId");
 
     await using var fileStream = File.OpenRead(filePath);
     var streamContent = new StreamContent(fileStream);
-    streamContent.Headers.ContentType = new MediaTypeHeaderValue("video/mp4");
-    form.Add(streamContent, "file", Path.GetFileName(filePath));
+    streamContent.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+    form.Add(streamContent, "file", fileName);
 
     var response = await http.PostAsync("api/clips/upload-raw", form, cancellationToken);
     if (!response.IsSuccessStatusCode)
@@ -286,6 +339,17 @@ static async Task UploadClipAsync(HttpClient http, Guid clipId, string filePath,
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
         throw new InvalidOperationException($"Upload returned {(int)response.StatusCode}: {body}");
     }
+}
+
+static string ResolveVideoContentType(string filePath)
+{
+    return Path.GetExtension(filePath).ToLowerInvariant() switch
+    {
+        ".mov" => "video/quicktime",
+        ".mkv" => "video/x-matroska",
+        ".webm" => "video/webm",
+        _ => "video/mp4"
+    };
 }
 
 static async Task WaitForFileReadableAsync(string path, CancellationToken cancellationToken)
@@ -413,3 +477,10 @@ internal sealed record TriggerClipPayload(
     int DelaySeconds = 0,
     int PreBufferSeconds = 90,
     int PostBufferSeconds = 15);
+
+internal sealed record PresignedUploadResponse(
+    bool PresignedEnabled,
+    string StorageMode,
+    string? UploadUrl,
+    string? StorageKey,
+    string ContentType);

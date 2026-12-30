@@ -32,11 +32,19 @@ var connectionString = NormalizePostgresConnectionString(rawConnectionString);
 builder.Services.AddDbContext<StreamClipDbContext>(options =>
     options.UseNpgsql(connectionString));
 
-var localStoragePath =
-    builder.Configuration["STORAGE_PATH"]
-    ?? builder.Configuration["Storage:LocalPath"]
-    ?? Path.Combine(builder.Environment.ContentRootPath, "local-storage");
-builder.Services.AddSingleton<IMediaStorageService>(_ => new LocalMediaStorageService(localStoragePath));
+var r2Options = builder.Configuration.GetSection("R2").Get<R2StorageOptions>() ?? new R2StorageOptions();
+if (r2Options.IsConfigured)
+{
+    builder.Services.AddSingleton<IMediaStorageService>(_ => new R2MediaStorageService(r2Options));
+}
+else
+{
+    var localStoragePath =
+        builder.Configuration["STORAGE_PATH"]
+        ?? builder.Configuration["Storage:LocalPath"]
+        ?? Path.Combine(builder.Environment.ContentRootPath, "local-storage");
+    builder.Services.AddSingleton<IMediaStorageService>(_ => new LocalMediaStorageService(localStoragePath));
+}
 
 var allowedOrigins = ResolveAllowedOrigins(builder.Configuration);
 
@@ -59,6 +67,12 @@ forwardedHeadersOptions.KnownIPNetworks.Clear();
 forwardedHeadersOptions.KnownProxies.Clear();
 
 var app = builder.Build();
+
+var activeStorage = app.Services.GetRequiredService<IMediaStorageService>();
+app.Logger.LogInformation(
+    "Media storage initialized: mode={StorageMode}, presignedUploads={PresignedUploads}",
+    activeStorage.StorageMode,
+    activeStorage.IsPresignedUploadEnabled);
 
 app.UseForwardedHeaders(forwardedHeadersOptions);
 

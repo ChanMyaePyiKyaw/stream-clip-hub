@@ -43,7 +43,9 @@ public sealed class GeminiClipAnalyzerService(
             PrimaryModel: models.FirstOrDefault() ?? "gemini-3-flash-preview",
             FallbackModels: models.Skip(1).ToList(),
             EnableDemoFallback: config.GetValue("Gemini:EnableDemoFallback", true),
-            FfmpegAvailable: IsFfmpegAvailable);
+            FfmpegAvailable: IsFfmpegAvailable,
+            StorageMode: storage.StorageMode,
+            PresignedUploadEnabled: storage.IsPresignedUploadEnabled);
     }
 
     public async Task<ClipItem?> AnalyzeRawClipAsync(
@@ -87,10 +89,6 @@ public sealed class GeminiClipAnalyzerService(
         }
 
         var models = ResolveModels();
-        var rawPath = !string.IsNullOrWhiteSpace(clip.RawClipPath)
-            ? storage.GetLocalFilePath(clip.RawClipPath)
-            : null;
-
         var mediaParts = new List<object>();
         var tempFiles = new List<string>();
         string? uploadedFileName = null;
@@ -98,32 +96,34 @@ public sealed class GeminiClipAnalyzerService(
         try
         {
             var mediaDescription = "Metadata-only clip (video payload unavailable or simulated stub).";
-            if (!string.IsNullOrWhiteSpace(rawPath) && File.Exists(rawPath))
+            var (rawPath, rawSizeBytes) = await ResolveReadableLocalPathAsync(
+                clip.RawClipPath,
+                clip.FileSizeBytes,
+                tempFiles,
+                ct);
+
+            if (!string.IsNullOrWhiteSpace(rawPath) && File.Exists(rawPath) && rawSizeBytes >= 1024)
             {
-                var info = new FileInfo(rawPath);
-                if (info.Length >= 1024)
+                var prepared = await PrepareMediaForRawAnalysisAsync(rawPath, tempFiles, ct);
+                if (prepared.Bytes is not null)
                 {
-                    var prepared = await PrepareMediaForRawAnalysisAsync(rawPath, tempFiles, ct);
-                    if (prepared.Bytes is not null)
+                    var (part, fileName) = await BuildGeminiMediaPartAsync(
+                        apiKey!,
+                        prepared.Bytes,
+                        prepared.MimeType,
+                        $"clip-{clip.Id:N}{prepared.Extension}",
+                        ct);
+                    if (part is not null)
                     {
-                        var (part, fileName) = await BuildGeminiMediaPartAsync(
-                            apiKey!,
-                            prepared.Bytes,
-                            prepared.MimeType,
-                            $"clip-{clip.Id:N}{prepared.Extension}",
-                            ct);
-                        if (part is not null)
-                        {
-                            mediaParts.Add(part);
-                            uploadedFileName = fileName;
-                            mediaDescription = $"Attached {prepared.MimeType} ({prepared.Bytes.Length / 1024} KB).";
-                        }
+                        mediaParts.Add(part);
+                        uploadedFileName = fileName;
+                        mediaDescription = $"Attached {prepared.MimeType} ({prepared.Bytes.Length / 1024} KB).";
                     }
                 }
-                else
-                {
-                    mediaDescription = $"Simulated clip stub ({info.Length} bytes) — infer realistic highlight suggestions from title & context.";
-                }
+            }
+            else if (rawSizeBytes > 0 && rawSizeBytes < 1024)
+            {
+                mediaDescription = $"Simulated clip stub ({rawSizeBytes} bytes) — infer realistic highlight suggestions from title & context.";
             }
 
             var channelName = clip.StreamSession?.Channel?.ChannelName ?? "Gaming Channel";
@@ -285,10 +285,6 @@ public sealed class GeminiClipAnalyzerService(
         }
 
         var models = ResolveModels();
-        var editedPath = !string.IsNullOrWhiteSpace(clip.EditedClipPath)
-            ? storage.GetLocalFilePath(clip.EditedClipPath)
-            : null;
-
         var mediaParts = new List<object>();
         var tempFiles = new List<string>();
         string? uploadedFileName = null;
@@ -296,32 +292,34 @@ public sealed class GeminiClipAnalyzerService(
         try
         {
             var mediaNote = "Edited 9:16 file metadata check.";
-            if (!string.IsNullOrWhiteSpace(editedPath) && File.Exists(editedPath))
+            var (editedPath, editedSizeBytes) = await ResolveReadableLocalPathAsync(
+                clip.EditedClipPath,
+                knownFileSizeBytes: 0,
+                tempFiles,
+                ct);
+
+            if (!string.IsNullOrWhiteSpace(editedPath) && File.Exists(editedPath) && editedSizeBytes >= 1024)
             {
-                var info = new FileInfo(editedPath);
-                if (info.Length >= 1024)
+                var prepared = await PrepareMediaForEditedCheckAsync(editedPath, tempFiles, ct);
+                if (prepared.Bytes is not null)
                 {
-                    var prepared = await PrepareMediaForEditedCheckAsync(editedPath, tempFiles, ct);
-                    if (prepared.Bytes is not null)
+                    var (part, fileName) = await BuildGeminiMediaPartAsync(
+                        apiKey,
+                        prepared.Bytes,
+                        prepared.MimeType,
+                        $"edited-{clip.Id:N}{prepared.Extension}",
+                        ct);
+                    if (part is not null)
                     {
-                        var (part, fileName) = await BuildGeminiMediaPartAsync(
-                            apiKey,
-                            prepared.Bytes,
-                            prepared.MimeType,
-                            $"edited-{clip.Id:N}{prepared.Extension}",
-                            ct);
-                        if (part is not null)
-                        {
-                            mediaParts.Add(part);
-                            uploadedFileName = fileName;
-                            mediaNote = $"Attached compressed edited clip ({prepared.Bytes.Length / 1024} KB).";
-                        }
+                        mediaParts.Add(part);
+                        uploadedFileName = fileName;
+                        mediaNote = $"Attached compressed edited clip ({prepared.Bytes.Length / 1024} KB).";
                     }
                 }
-                else
-                {
-                    mediaNote = $"Simulated edited stub ({info.Length} bytes) — evaluate based on clip title & workflow checklist.";
-                }
+            }
+            else if (editedSizeBytes > 0 && editedSizeBytes < 1024)
+            {
+                mediaNote = $"Simulated edited stub ({editedSizeBytes} bytes) — evaluate based on clip title & workflow checklist.";
             }
 
             var prompt = $$"""
@@ -739,6 +737,55 @@ public sealed class GeminiClipAnalyzerService(
         }
 
         throw lastError ?? new HttpRequestException("All configured Gemini models failed.");
+    }
+
+    private async Task<(string? LocalPath, long FileSizeBytes)> ResolveReadableLocalPathAsync(
+        string? storageKey,
+        long knownFileSizeBytes,
+        List<string> tempFiles,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(storageKey))
+        {
+            return (null, 0);
+        }
+
+        var localPath = storage.GetLocalFilePath(storageKey);
+        if (!string.IsNullOrWhiteSpace(localPath) && File.Exists(localPath))
+        {
+            return (localPath, new FileInfo(localPath).Length);
+        }
+
+        var sizeBytes = knownFileSizeBytes > 0
+            ? knownFileSizeBytes
+            : await storage.GetFileSizeAsync(storageKey, ct) ?? 0;
+
+        if (sizeBytes is > 0 and < 1024)
+        {
+            return (null, sizeBytes);
+        }
+
+        await using var remoteStream = await storage.OpenReadAsync(storageKey, ct);
+        if (remoteStream is null)
+        {
+            return (null, 0);
+        }
+
+        var ext = Path.GetExtension(storageKey);
+        if (string.IsNullOrWhiteSpace(ext))
+        {
+            ext = ".mp4";
+        }
+
+        var tempPath = Path.Combine(Path.GetTempPath(), $"streamclip-r2-{Guid.NewGuid():N}{ext}");
+        tempFiles.Add(tempPath);
+
+        await using (var tempFileStream = File.Create(tempPath))
+        {
+            await remoteStream.CopyToAsync(tempFileStream, ct);
+        }
+
+        return (tempPath, new FileInfo(tempPath).Length);
     }
 
     private async Task<(byte[]? Bytes, string MimeType, string Extension)> PrepareMediaForRawAnalysisAsync(

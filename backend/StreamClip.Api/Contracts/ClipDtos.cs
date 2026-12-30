@@ -74,7 +74,41 @@ public record AiStatusDto(
     string PrimaryModel,
     IReadOnlyList<string> FallbackModels,
     bool EnableDemoFallback,
-    bool FfmpegAvailable);
+    bool FfmpegAvailable,
+    string StorageMode = "local",
+    bool PresignedUploadEnabled = false);
+
+public record PresignRawUploadRequest(
+    Guid? ClipId,
+    Guid? SessionId,
+    string FileName,
+    string? ContentType = null,
+    long? FileSizeBytes = null);
+
+public record PresignEditedUploadRequest(
+    string FileName,
+    string? ContentType = null,
+    long? FileSizeBytes = null);
+
+public record PresignedUploadResponseDto(
+    bool PresignedEnabled,
+    string StorageMode,
+    string? UploadUrl,
+    string? StorageKey,
+    string ContentType,
+    DateTimeOffset? ExpiresAt);
+
+public record CompleteRawUploadRequest(
+    Guid? ClipId,
+    Guid? SessionId,
+    string? Title,
+    string StorageKey,
+    string FileName,
+    long? FileSizeBytes = null);
+
+public record CompleteEditedUploadRequest(
+    string StorageKey,
+    long? FileSizeBytes = null);
 
 public record VodHighlightSuggestionDto(
     int StartSeconds,

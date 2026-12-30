@@ -1,6 +1,6 @@
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpEventType, HttpHeaders, HttpParams, HttpRequest } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable } from 'rxjs';
+import { Observable, filter, map, switchMap, tap } from 'rxjs';
 import { getApiOrigin } from '../config/app-config';
 import {
   AiStatusDto,
@@ -9,6 +9,7 @@ import {
   ClipItemDto,
   ClipStatus,
   CompanionStatusDto,
+  PresignedUploadResponseDto,
   ReviewCommentDto,
   SessionDto,
   StreamPlatform,
@@ -104,27 +105,182 @@ export class StreamClipApiService {
     return `${this.baseUrl}/clips/${clipId}/subtitles.srt`;
   }
 
-  uploadRawClip(sessionId: string, file: File, title?: string): Observable<ClipItemDto> {
-    const form = new FormData();
-    form.append('sessionId', sessionId);
-    if (title) {
-      form.append('title', title);
+  uploadRawClip(
+    sessionId: string,
+    file: File,
+    title?: string,
+    onProgress?: (percent: number | null) => void
+  ): Observable<ClipItemDto> {
+    const contentType = this.resolveVideoContentType(file);
+    return this.http
+      .post<PresignedUploadResponseDto>(`${this.baseUrl}/clips/presign-raw`, {
+        sessionId,
+        fileName: file.name,
+        contentType,
+        fileSizeBytes: file.size,
+      })
+      .pipe(
+        switchMap((presign) => {
+          if (presign.presignedEnabled && presign.uploadUrl && presign.storageKey) {
+            return this.putDirectToStorage(presign.uploadUrl, file, presign.contentType, onProgress).pipe(
+              switchMap(() =>
+                this.http.post<ClipItemDto>(`${this.baseUrl}/clips/complete-raw`, {
+                  sessionId,
+                  title: title || undefined,
+                  storageKey: presign.storageKey,
+                  fileName: file.name,
+                  fileSizeBytes: file.size,
+                })
+              )
+            );
+          }
+
+          const form = new FormData();
+          form.append('sessionId', sessionId);
+          if (title) {
+            form.append('title', title);
+          }
+          form.append('file', file);
+          return this.postMultipartWithProgress<ClipItemDto>(
+            `${this.baseUrl}/clips/upload-raw`,
+            form,
+            onProgress
+          );
+        })
+      );
+  }
+
+  attachRawClip(
+    clipId: string,
+    file: File,
+    onProgress?: (percent: number | null) => void
+  ): Observable<ClipItemDto> {
+    const contentType = this.resolveVideoContentType(file);
+    return this.http
+      .post<PresignedUploadResponseDto>(`${this.baseUrl}/clips/presign-raw`, {
+        clipId,
+        fileName: file.name,
+        contentType,
+        fileSizeBytes: file.size,
+      })
+      .pipe(
+        switchMap((presign) => {
+          if (presign.presignedEnabled && presign.uploadUrl && presign.storageKey) {
+            return this.putDirectToStorage(presign.uploadUrl, file, presign.contentType, onProgress).pipe(
+              switchMap(() =>
+                this.http.post<ClipItemDto>(`${this.baseUrl}/clips/complete-raw`, {
+                  clipId,
+                  storageKey: presign.storageKey,
+                  fileName: file.name,
+                  fileSizeBytes: file.size,
+                })
+              )
+            );
+          }
+
+          const form = new FormData();
+          form.append('clipId', clipId);
+          form.append('file', file);
+          return this.postMultipartWithProgress<ClipItemDto>(
+            `${this.baseUrl}/clips/upload-raw`,
+            form,
+            onProgress
+          );
+        })
+      );
+  }
+
+  uploadEditedClip(
+    clipId: string,
+    file: File,
+    onProgress?: (percent: number | null) => void
+  ): Observable<ClipItemDto> {
+    const contentType = this.resolveVideoContentType(file);
+    return this.http
+      .post<PresignedUploadResponseDto>(`${this.baseUrl}/clips/${clipId}/presign-edited`, {
+        fileName: file.name,
+        contentType,
+        fileSizeBytes: file.size,
+      })
+      .pipe(
+        switchMap((presign) => {
+          if (presign.presignedEnabled && presign.uploadUrl && presign.storageKey) {
+            return this.putDirectToStorage(presign.uploadUrl, file, presign.contentType, onProgress).pipe(
+              switchMap(() =>
+                this.http.post<ClipItemDto>(`${this.baseUrl}/clips/${clipId}/complete-edited`, {
+                  storageKey: presign.storageKey,
+                  fileSizeBytes: file.size,
+                })
+              )
+            );
+          }
+
+          const form = new FormData();
+          form.append('file', file);
+          return this.postMultipartWithProgress<ClipItemDto>(
+            `${this.baseUrl}/clips/${clipId}/upload-edited`,
+            form,
+            onProgress
+          );
+        })
+      );
+  }
+
+  private putDirectToStorage(
+    uploadUrl: string,
+    file: File,
+    contentType: string,
+    onProgress?: (percent: number | null) => void
+  ): Observable<void> {
+    const req = new HttpRequest('PUT', uploadUrl, file, {
+      headers: new HttpHeaders({ 'Content-Type': contentType }),
+      reportProgress: true,
+    });
+
+    return this.http.request(req).pipe(
+      tap((event) => {
+        if (event.type === HttpEventType.UploadProgress && event.total) {
+          onProgress?.(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+        } else if (event.type === HttpEventType.Response) {
+          onProgress?.(null);
+        }
+      }),
+      filter((event) => event.type === HttpEventType.Response),
+      map(() => void 0)
+    );
+  }
+
+  private postMultipartWithProgress<T>(
+    url: string,
+    form: FormData,
+    onProgress?: (percent: number | null) => void
+  ): Observable<T> {
+    const req = new HttpRequest('POST', url, form, {
+      reportProgress: true,
+    });
+
+    return this.http.request<T>(req).pipe(
+      tap((event) => {
+        if (event.type === HttpEventType.UploadProgress && event.total) {
+          onProgress?.(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+        } else if (event.type === HttpEventType.Response) {
+          onProgress?.(null);
+        }
+      }),
+      filter((event) => event.type === HttpEventType.Response),
+      map((event) => event.body as T)
+    );
+  }
+
+  private resolveVideoContentType(file: File): string {
+    if (file.type && file.type.startsWith('video/')) {
+      return file.type;
     }
-    form.append('file', file);
-    return this.http.post<ClipItemDto>(`${this.baseUrl}/clips/upload-raw`, form);
-  }
-
-  attachRawClip(clipId: string, file: File): Observable<ClipItemDto> {
-    const form = new FormData();
-    form.append('clipId', clipId);
-    form.append('file', file);
-    return this.http.post<ClipItemDto>(`${this.baseUrl}/clips/upload-raw`, form);
-  }
-
-  uploadEditedClip(clipId: string, file: File): Observable<ClipItemDto> {
-    const form = new FormData();
-    form.append('file', file);
-    return this.http.post<ClipItemDto>(`${this.baseUrl}/clips/${clipId}/upload-edited`, form);
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith('.mov')) return 'video/quicktime';
+    if (lower.endsWith('.mkv')) return 'video/x-matroska';
+    if (lower.endsWith('.webm')) return 'video/webm';
+    return 'video/mp4';
   }
 
   updateStatus(clipId: string, status: ClipStatus): Observable<ClipItemDto> {

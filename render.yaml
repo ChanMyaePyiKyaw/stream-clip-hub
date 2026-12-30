@@ -17,3 +17,13 @@ services:
         value: "true"
       - key: Database__SeedDemoData
         value: "true"
+      - key: Gemini__ApiKey
+        sync: false
+      - key: R2__AccountId
+        sync: false
+      - key: R2__AccessKeyId
+        sync: false
+      - key: R2__SecretAccessKey
+        sync: false
+      - key: R2__BucketName
+        sync: false

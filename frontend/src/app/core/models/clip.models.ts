@@ -102,6 +102,17 @@ export interface AiStatusDto {
   fallbackModels: string[];
   enableDemoFallback: boolean;
   ffmpegAvailable: boolean;
+  storageMode?: string;
+  presignedUploadEnabled?: boolean;
+}
+
+export interface PresignedUploadResponseDto {
+  presignedEnabled: boolean;
+  storageMode: string;
+  uploadUrl?: string | null;
+  storageKey?: string | null;
+  contentType: string;
+  expiresAt?: string | null;
 }
 
 export interface ClipItemDto {

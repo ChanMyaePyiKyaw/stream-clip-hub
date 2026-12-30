@@ -152,7 +152,13 @@ type StreamerFilter = 'ALL' | 'PendingReview' | 'ChangesRequested' | 'Approved' 
             (click)="uploadRawClip()"
             [disabled]="!selectedRawFile || !selectedSessionId || busy()"
           >
-            {{ busy() ? i18n.t().uploadingRaw : i18n.t().uploadRawBtn }}
+            {{
+              busy()
+                ? (uploadProgress() !== null
+                    ? i18n.t().uploadingPercent.replace('{pct}', uploadProgress()!.toString())
+                    : i18n.t().uploadingRaw)
+                : i18n.t().uploadRawBtn
+            }}
           </button>
         </div>
 
@@ -170,6 +176,13 @@ type StreamerFilter = 'ALL' | 'PendingReview' | 'ChangesRequested' | 'Approved' 
         </div>
         <div class="row" style="gap: 6px">
           @if (aiStatus(); as st) {
+            <span
+              class="badge"
+              [style.borderColor]="st.presignedUploadEnabled ? 'rgba(56, 189, 248, 0.5)' : 'var(--border)'"
+            >
+              <span class="dot" [class.dot-online]="!!st.presignedUploadEnabled"></span>
+              {{ st.presignedUploadEnabled ? i18n.t().storageModeR2 : i18n.t().storageModeLocal }}
+            </span>
             <span
               class="badge"
               [style.borderColor]="st.geminiConfigured ? 'rgba(16, 185, 129, 0.5)' : 'var(--border)'"
@@ -520,6 +533,7 @@ export class StreamerDashboardComponent implements OnInit {
   readonly activeFilter = signal<StreamerFilter>('ALL');
   readonly showAddChannel = signal(false);
   readonly busy = signal(false);
+  readonly uploadProgress = signal<number | null>(null);
   readonly attachingId = signal<string | null>(null);
   readonly copiedKey = signal<string | null>(null);
   readonly statusMessage = signal('');
@@ -688,12 +702,21 @@ export class StreamerDashboardComponent implements OnInit {
       return;
     }
     this.busy.set(true);
+    this.uploadProgress.set(0);
     this.statusMessage.set(this.i18n.t().uploadingRaw);
     this.api
-      .uploadRawClip(this.selectedSessionId, this.selectedRawFile, this.uploadTitle)
+      .uploadRawClip(this.selectedSessionId, this.selectedRawFile, this.uploadTitle, (pct) => {
+        this.uploadProgress.set(pct);
+        if (pct === null) {
+          this.statusMessage.set(this.i18n.t().finalizingUpload);
+        } else {
+          this.statusMessage.set(this.i18n.t().uploadingPercent.replace('{pct}', pct.toString()));
+        }
+      })
       .subscribe({
         next: () => {
           this.busy.set(false);
+          this.uploadProgress.set(null);
           this.uploadTitle = '';
           this.selectedRawFile = null;
           this.statusMessage.set(this.i18n.t().uploadSuccess);
@@ -701,6 +724,7 @@ export class StreamerDashboardComponent implements OnInit {
         },
         error: () => {
           this.busy.set(false);
+          this.uploadProgress.set(null);
           this.statusMessage.set(this.i18n.t().uploadFailed);
         },
       });

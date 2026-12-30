@@ -127,6 +127,118 @@ public class ClipsController(
     }
 
     /// <summary>
+    /// Creates a pre-signed R2 PUT URL for zero-bytes-through-API raw clip upload.
+    /// Returns PresignedEnabled=false in local dev so clients automatically fall back to multipart upload.
+    /// </summary>
+    [HttpPost("presign-raw")]
+    public async Task<ActionResult<PresignedUploadResponseDto>> PresignRawUpload(
+        [FromBody] PresignRawUploadRequest request,
+        CancellationToken cancellationToken)
+    {
+        var extError = ValidateFileNameExtension(request.FileName);
+        if (extError is not null)
+        {
+            return BadRequest(new { error = extError });
+        }
+
+        if (!request.ClipId.HasValue && !request.SessionId.HasValue)
+        {
+            return BadRequest(new { error = "Either clipId or sessionId is required." });
+        }
+
+        if (request.ClipId.HasValue)
+        {
+            var clipExists = await db.Clips.AnyAsync(c => c.Id == request.ClipId.Value, cancellationToken);
+            if (!clipExists)
+            {
+                return NotFound(new { error = "Clip not found." });
+            }
+        }
+        else
+        {
+            var sessionExists = await db.Sessions.AnyAsync(s => s.Id == request.SessionId!.Value, cancellationToken);
+            if (!sessionExists)
+            {
+                return NotFound(new { error = "Stream session not found." });
+            }
+        }
+
+        var contentType = ResolveVideoContentType(request.FileName, request.ContentType);
+        if (!storage.IsPresignedUploadEnabled)
+        {
+            return Ok(new PresignedUploadResponseDto(
+                PresignedEnabled: false,
+                StorageMode: storage.StorageMode,
+                UploadUrl: null,
+                StorageKey: null,
+                ContentType: contentType,
+                ExpiresAt: null));
+        }
+
+        var storageKey = storage.GenerateStorageKey(request.FileName);
+        var expiresIn = TimeSpan.FromMinutes(30);
+        var uploadUrl = await storage.CreatePresignedUploadUrlAsync(
+            storageKey,
+            contentType,
+            expiresIn,
+            cancellationToken);
+
+        return Ok(new PresignedUploadResponseDto(
+            PresignedEnabled: !string.IsNullOrWhiteSpace(uploadUrl),
+            StorageMode: storage.StorageMode,
+            UploadUrl: uploadUrl,
+            StorageKey: storageKey,
+            ContentType: contentType,
+            ExpiresAt: DateTimeOffset.UtcNow.Add(expiresIn)));
+    }
+
+    /// <summary>
+    /// Finalizes a direct R2 raw clip upload after the client PUTs the video directly to R2.
+    /// </summary>
+    [HttpPost("complete-raw")]
+    public async Task<ActionResult<ClipItemDto>> CompleteRawUpload(
+        [FromBody] CompleteRawUploadRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!request.ClipId.HasValue && !request.SessionId.HasValue)
+        {
+            return BadRequest(new { error = "Either clipId or sessionId is required." });
+        }
+
+        var safeKey = ValidateStorageKey(request.StorageKey);
+        if (safeKey is null)
+        {
+            return BadRequest(new { error = "Invalid storageKey." });
+        }
+
+        if (!await storage.ExistsAsync(safeKey, cancellationToken))
+        {
+            return BadRequest(new { error = "Uploaded media file was not found in storage." });
+        }
+
+        var fileSize = request.FileSizeBytes is > 0
+            ? request.FileSizeBytes.Value
+            : await storage.GetFileSizeAsync(safeKey, cancellationToken) ?? 0;
+
+        var fallbackName = string.IsNullOrWhiteSpace(request.FileName) ? safeKey : request.FileName;
+        var result = await FinalizeRawClipAsync(
+            request.ClipId,
+            request.SessionId,
+            request.Title,
+            safeKey,
+            fallbackName,
+            fileSize,
+            cancellationToken);
+
+        if (result.Error is not null)
+        {
+            return result.Error;
+        }
+
+        return Ok(result.Clip);
+    }
+
+    /// <summary>
     /// Uploads a 60s raw OBS clip (Phase 0 drag-drop or Phase 1 Companion).
     /// Provide clipId to attach the video to an existing marked highlight, or sessionId to create a new clip.
     /// </summary>
@@ -150,86 +262,107 @@ public class ClipsController(
             return BadRequest(new { error = "Either clipId or sessionId is required." });
         }
 
-        ClipItem clip;
-        string? companionKey;
+        await using var stream = file.OpenReadStream();
+        var storageKey = await storage.SaveClipAsync(stream, file.FileName, cancellationToken);
 
-        if (clipId.HasValue)
+        var result = await FinalizeRawClipAsync(
+            clipId,
+            sessionId,
+            title,
+            storageKey,
+            file.FileName,
+            file.Length,
+            cancellationToken);
+
+        if (result.Error is not null)
         {
-            var existing = await db.Clips
-                .Include(c => c.StreamSession)
-                .ThenInclude(s => s!.Channel)
-                .FirstOrDefaultAsync(c => c.Id == clipId.Value, cancellationToken);
-
-            if (existing is null)
-            {
-                return NotFound(new { error = "Clip not found." });
-            }
-
-            await using var stream = file.OpenReadStream();
-            var storageKey = await storage.SaveClipAsync(stream, file.FileName, cancellationToken);
-
-            existing.RawClipPath = storageKey;
-            existing.FileSizeBytes = file.Length;
-            existing.UpdatedAt = DateTimeOffset.UtcNow;
-            if (!string.IsNullOrWhiteSpace(title))
-            {
-                existing.Title = title.Trim();
-            }
-
-            await db.SaveChangesAsync(cancellationToken);
-            clip = existing;
-            companionKey = existing.StreamSession?.Channel?.CompanionKey;
-        }
-        else
-        {
-            var session = await db.Sessions
-                .Include(s => s.Channel)
-                .FirstOrDefaultAsync(s => s.Id == sessionId!.Value, cancellationToken);
-
-            if (session is null)
-            {
-                return NotFound(new { error = "Stream session not found." });
-            }
-
-            await using var stream = file.OpenReadStream();
-            var storageKey = await storage.SaveClipAsync(stream, file.FileName, cancellationToken);
-
-            clip = new ClipItem
-            {
-                StreamSessionId = session.Id,
-                Title = string.IsNullOrWhiteSpace(title)
-                    ? Path.GetFileNameWithoutExtension(file.FileName)
-                    : title.Trim(),
-                Source = TriggerSource.ManualUpload,
-                Status = ClipStatus.New,
-                RawClipPath = storageKey,
-                FileSizeBytes = file.Length
-            };
-
-            db.Clips.Add(clip);
-            await db.SaveChangesAsync(cancellationToken);
-            companionKey = session.Channel?.CompanionKey;
+            return result.Error;
         }
 
-        try
+        return Ok(result.Clip);
+    }
+
+    /// <summary>
+    /// Creates a pre-signed R2 PUT URL for uploading an edited 9:16 vertical reel directly to R2.
+    /// </summary>
+    [HttpPost("{clipId:guid}/presign-edited")]
+    public async Task<ActionResult<PresignedUploadResponseDto>> PresignEditedUpload(
+        Guid clipId,
+        [FromBody] PresignEditedUploadRequest request,
+        CancellationToken cancellationToken)
+    {
+        var extError = ValidateFileNameExtension(request.FileName);
+        if (extError is not null)
         {
-            await aiAnalyzer.AnalyzeRawClipAsync(clip.Id, force: false, cancellationToken);
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            logger.LogWarning(ex, "Auto Gemini raw analysis skipped for Clip {ClipId}.", clip.Id);
+            return BadRequest(new { error = extError });
         }
 
-        if (!string.IsNullOrWhiteSpace(companionKey))
+        var clipExists = await db.Clips.AnyAsync(c => c.Id == clipId, cancellationToken);
+        if (!clipExists)
         {
-            await hub.Clients.Group(StreamTriggerHub.ChannelGroup(companionKey))
-                .SendAsync("ClipUploaded", new { clipId = clip.Id, clip.Title }, cancellationToken);
+            return NotFound(new { error = "Clip not found." });
         }
 
-        await NotifyClipsChangedAsync(companionKey, clip.Id, "raw-uploaded", cancellationToken);
+        var contentType = ResolveVideoContentType(request.FileName, request.ContentType);
+        if (!storage.IsPresignedUploadEnabled)
+        {
+            return Ok(new PresignedUploadResponseDto(
+                PresignedEnabled: false,
+                StorageMode: storage.StorageMode,
+                UploadUrl: null,
+                StorageKey: null,
+                ContentType: contentType,
+                ExpiresAt: null));
+        }
 
-        var loaded = await LoadClipDtoAsync(clip.Id, cancellationToken);
-        return Ok(loaded);
+        var storageKey = storage.GenerateStorageKey(request.FileName);
+        var expiresIn = TimeSpan.FromMinutes(30);
+        var uploadUrl = await storage.CreatePresignedUploadUrlAsync(
+            storageKey,
+            contentType,
+            expiresIn,
+            cancellationToken);
+
+        return Ok(new PresignedUploadResponseDto(
+            PresignedEnabled: !string.IsNullOrWhiteSpace(uploadUrl),
+            StorageMode: storage.StorageMode,
+            UploadUrl: uploadUrl,
+            StorageKey: storageKey,
+            ContentType: contentType,
+            ExpiresAt: DateTimeOffset.UtcNow.Add(expiresIn)));
+    }
+
+    /// <summary>
+    /// Finalizes a direct R2 edited 9:16 reel upload.
+    /// </summary>
+    [HttpPost("{clipId:guid}/complete-edited")]
+    public async Task<ActionResult<ClipItemDto>> CompleteEditedUpload(
+        Guid clipId,
+        [FromBody] CompleteEditedUploadRequest request,
+        CancellationToken cancellationToken)
+    {
+        var safeKey = ValidateStorageKey(request.StorageKey);
+        if (safeKey is null)
+        {
+            return BadRequest(new { error = "Invalid storageKey." });
+        }
+
+        var clip = await db.Clips
+            .Include(c => c.StreamSession)
+            .ThenInclude(s => s!.Channel)
+            .FirstOrDefaultAsync(c => c.Id == clipId, cancellationToken);
+        if (clip is null)
+        {
+            return NotFound(new { error = "Clip not found." });
+        }
+
+        if (!await storage.ExistsAsync(safeKey, cancellationToken))
+        {
+            return BadRequest(new { error = "Uploaded media file was not found in storage." });
+        }
+
+        var dto = await FinalizeEditedClipAsync(clip, safeKey, cancellationToken);
+        return Ok(dto);
     }
 
     /// <summary>Uploads an edited 9:16 vertical reel/short for streamer review.</summary>
@@ -258,24 +391,8 @@ public class ClipsController(
         await using var stream = file.OpenReadStream();
         var storageKey = await storage.SaveClipAsync(stream, file.FileName, cancellationToken);
 
-        clip.EditedClipPath = storageKey;
-        clip.Status = ClipStatus.PendingReview;
-        clip.UpdatedAt = DateTimeOffset.UtcNow;
-        await db.SaveChangesAsync(cancellationToken);
-
-        try
-        {
-            await aiAnalyzer.AnalyzeEditedClipAsync(clip.Id, force: true, cancellationToken);
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            logger.LogWarning(ex, "Auto Gemini 9:16 pre-check skipped for Clip {ClipId}.", clip.Id);
-        }
-
-        await NotifyClipsChangedAsync(clip.StreamSession?.Channel?.CompanionKey, clip.Id, "edited-uploaded", cancellationToken);
-
-        var loaded = await LoadClipDtoAsync(clip.Id, cancellationToken);
-        return Ok(loaded);
+        var dto = await FinalizeEditedClipAsync(clip, storageKey, cancellationToken);
+        return Ok(dto);
     }
 
     /// <summary>Triggers or returns cached Gemini AI analysis for a raw clip.</summary>
@@ -393,18 +510,32 @@ public class ClipsController(
             ? clip.EditedClipPath
             : clip.RawClipPath;
 
-        if (string.IsNullOrWhiteSpace(key) || !storage.Exists(key))
+        if (string.IsNullOrWhiteSpace(key) || !await storage.ExistsAsync(key, cancellationToken))
         {
             return NotFound(new { error = "Media file not uploaded yet." });
         }
 
-        var stream = storage.OpenRead(key);
+        if (storage.IsPresignedUploadEnabled)
+        {
+            var presignedUrl = await storage.CreatePresignedReadUrlAsync(
+                key,
+                TimeSpan.FromMinutes(60),
+                cancellationToken);
+            if (string.IsNullOrWhiteSpace(presignedUrl))
+            {
+                return NotFound();
+            }
+
+            return Redirect(presignedUrl);
+        }
+
+        var stream = await storage.OpenReadAsync(key, cancellationToken);
         if (stream is null)
         {
             return NotFound();
         }
 
-        return File(stream, "video/mp4", enableRangeProcessing: true);
+        return File(stream, ResolveVideoContentType(key, null), enableRangeProcessing: true);
     }
 
     [HttpPatch("{clipId:guid}/status")]
@@ -507,6 +638,119 @@ public class ClipsController(
             .SendAsync("ClipsChanged", payload, cancellationToken);
     }
 
+    private async Task<(ClipItemDto? Clip, ActionResult? Error)> FinalizeRawClipAsync(
+        Guid? clipId,
+        Guid? sessionId,
+        string? title,
+        string storageKey,
+        string originalFileName,
+        long fileSizeBytes,
+        CancellationToken cancellationToken)
+    {
+        ClipItem clip;
+        string? companionKey;
+
+        if (clipId.HasValue)
+        {
+            var existing = await db.Clips
+                .Include(c => c.StreamSession)
+                .ThenInclude(s => s!.Channel)
+                .FirstOrDefaultAsync(c => c.Id == clipId.Value, cancellationToken);
+
+            if (existing is null)
+            {
+                return (null, NotFound(new { error = "Clip not found." }));
+            }
+
+            existing.RawClipPath = storageKey;
+            existing.FileSizeBytes = fileSizeBytes;
+            existing.UpdatedAt = DateTimeOffset.UtcNow;
+            if (!string.IsNullOrWhiteSpace(title))
+            {
+                existing.Title = title.Trim();
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            clip = existing;
+            companionKey = existing.StreamSession?.Channel?.CompanionKey;
+        }
+        else
+        {
+            var session = await db.Sessions
+                .Include(s => s.Channel)
+                .FirstOrDefaultAsync(s => s.Id == sessionId!.Value, cancellationToken);
+
+            if (session is null)
+            {
+                return (null, NotFound(new { error = "Stream session not found." }));
+            }
+
+            clip = new ClipItem
+            {
+                StreamSessionId = session.Id,
+                Title = string.IsNullOrWhiteSpace(title)
+                    ? Path.GetFileNameWithoutExtension(originalFileName)
+                    : title.Trim(),
+                Source = TriggerSource.ManualUpload,
+                Status = ClipStatus.New,
+                RawClipPath = storageKey,
+                FileSizeBytes = fileSizeBytes
+            };
+
+            db.Clips.Add(clip);
+            await db.SaveChangesAsync(cancellationToken);
+            companionKey = session.Channel?.CompanionKey;
+        }
+
+        try
+        {
+            await aiAnalyzer.AnalyzeRawClipAsync(clip.Id, force: false, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Auto Gemini raw analysis skipped for Clip {ClipId}.", clip.Id);
+        }
+
+        if (!string.IsNullOrWhiteSpace(companionKey))
+        {
+            await hub.Clients.Group(StreamTriggerHub.ChannelGroup(companionKey))
+                .SendAsync("ClipUploaded", new { clipId = clip.Id, clip.Title }, cancellationToken);
+        }
+
+        await NotifyClipsChangedAsync(companionKey, clip.Id, "raw-uploaded", cancellationToken);
+
+        var loaded = await LoadClipDtoAsync(clip.Id, cancellationToken);
+        return (loaded, null);
+    }
+
+    private async Task<ClipItemDto?> FinalizeEditedClipAsync(
+        ClipItem clip,
+        string storageKey,
+        CancellationToken cancellationToken)
+    {
+        clip.EditedClipPath = storageKey;
+        clip.Status = ClipStatus.PendingReview;
+        clip.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(cancellationToken);
+
+        try
+        {
+            await aiAnalyzer.AnalyzeEditedClipAsync(clip.Id, force: true, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Auto Gemini 9:16 pre-check skipped for Clip {ClipId}.", clip.Id);
+        }
+
+        await NotifyClipsChangedAsync(
+            clip.StreamSession?.Channel?.CompanionKey,
+            clip.Id,
+            "edited-uploaded",
+            cancellationToken);
+
+        return await LoadClipDtoAsync(clip.Id, cancellationToken);
+    }
+
     private static string? ValidateVideoFile(IFormFile? file)
     {
         if (file is null || file.Length == 0)
@@ -514,13 +758,52 @@ public class ClipsController(
             return "Video file is required.";
         }
 
-        var ext = Path.GetExtension(file.FileName);
+        return ValidateFileNameExtension(file.FileName);
+    }
+
+    private static string? ValidateFileNameExtension(string? fileName)
+    {
+        var ext = Path.GetExtension(fileName);
         if (string.IsNullOrWhiteSpace(ext) || !AllowedExtensions.Contains(ext))
         {
             return "Unsupported file format. Allowed: .mp4, .mov, .mkv, .webm.";
         }
 
         return null;
+    }
+
+    private static string? ValidateStorageKey(string? storageKey)
+    {
+        if (string.IsNullOrWhiteSpace(storageKey))
+        {
+            return null;
+        }
+
+        var trimmed = storageKey.Trim();
+        var fileName = Path.GetFileName(trimmed);
+        if (!string.Equals(fileName, trimmed, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return ValidateFileNameExtension(fileName) is null ? fileName : null;
+    }
+
+    private static string ResolveVideoContentType(string fileName, string? requestedContentType)
+    {
+        if (!string.IsNullOrWhiteSpace(requestedContentType) &&
+            requestedContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
+        {
+            return requestedContentType.Trim();
+        }
+
+        return Path.GetExtension(fileName).ToLowerInvariant() switch
+        {
+            ".mov" => "video/quicktime",
+            ".mkv" => "video/x-matroska",
+            ".webm" => "video/webm",
+            _ => "video/mp4"
+        };
     }
 
     private async Task<ClipItemDto?> LoadClipDtoAsync(Guid clipId, CancellationToken cancellationToken)
