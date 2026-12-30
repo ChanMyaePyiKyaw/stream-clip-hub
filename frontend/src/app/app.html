@@ -1,28 +1,68 @@
 <header class="topbar">
   <div class="topbar-inner">
     <div class="row">
-      <div class="brand">StreamClip Hub</div>
+      <a routerLink="/streamer" class="brand">
+        <img src="favicon.svg" alt="StreamClip Hub" class="brand-logo" width="28" height="28" />
+        <span>{{ i18n.t().brand }}</span>
+      </a>
       <span
         class="badge"
         [style.borderColor]="
           hub.connectionState() === 'connected'
-            ? 'var(--success)'
+            ? 'rgba(16, 185, 129, 0.5)'
             : hub.connectionState() === 'reconnecting'
-              ? 'var(--warning)'
+              ? 'rgba(245, 158, 11, 0.5)'
               : 'var(--border)'
         "
       >
-        Live Sync: {{ hub.connectionState() }}
+        <span
+          class="dot"
+          [class.dot-online]="hub.connectionState() === 'connected'"
+          [class.dot-warn]="hub.connectionState() === 'reconnecting'"
+        ></span>
+        {{ i18n.syncLabel(hub.connectionState()) }}
       </span>
     </div>
-    <nav class="nav">
-      <a routerLink="/streamer" routerLinkActive="active">Streamer Portal</a>
-      <a routerLink="/editor" routerLinkActive="active">Editor Queue</a>
-      <a routerLink="/mod" routerLinkActive="active">Mod Remote</a>
-    </nav>
+
+    <div class="row">
+      <nav class="nav">
+        <a routerLink="/streamer" routerLinkActive="active">{{ i18n.t().navStreamer }}</a>
+        <a routerLink="/editor" routerLinkActive="active">{{ i18n.t().navEditor }}</a>
+        <a routerLink="/mod" routerLinkActive="active">{{ i18n.t().navMod }}</a>
+      </nav>
+
+      <button
+        type="button"
+        class="btn btn-sm guide-trigger"
+        (click)="guideOpen.set(true)"
+      >
+        📖 {{ i18n.t().guideBtnLabel }}
+      </button>
+
+      <div class="lang-switch" role="group" aria-label="Language switcher">
+        <button
+          type="button"
+          class="lang-btn"
+          [class.active]="i18n.lang() === 'my'"
+          (click)="i18n.setLang('my')"
+        >
+          မြန်မာ
+        </button>
+        <button
+          type="button"
+          class="lang-btn"
+          [class.active]="i18n.lang() === 'en'"
+          (click)="i18n.setLang('en')"
+        >
+          EN
+        </button>
+      </div>
+    </div>
   </div>
 </header>
 
 <main class="page-shell">
   <router-outlet />
 </main>
+
+<app-system-guide-modal [open]="guideOpen()" (closed)="guideOpen.set(false)" />

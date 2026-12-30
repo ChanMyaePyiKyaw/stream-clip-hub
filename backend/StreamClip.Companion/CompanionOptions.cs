@@ -9,4 +9,8 @@ public sealed class CompanionOptions
     public bool SimulateWhenObsOffline { get; set; }
     public string SampleVideoPath { get; set; } = string.Empty;
     public int ReplaySaveTimeoutSeconds { get; set; } = 20;
+    public int DefaultDelaySeconds { get; set; } = 10;
+    public int DefaultPreBufferSeconds { get; set; } = 90;
+    public int DefaultPostBufferSeconds { get; set; } = 15;
+    public bool PreferRecordingSlice { get; set; }
 }

@@ -19,13 +19,28 @@ public class ClipItem
     /// <summary>Timestamp offset in seconds within the live broadcast.</summary>
     public int OffsetSeconds { get; set; }
 
-    /// <summary>Storage object key or relative local path for the raw 60s clip.</summary>
+    /// <summary>Post-trigger capture delay in seconds before saving replay buffer so ending reactions aren't cut off.</summary>
+    public int DelaySeconds { get; set; }
+
+    /// <summary>Storage object key or relative local path for the raw clip.</summary>
     public string? RawClipPath { get; set; }
 
     /// <summary>Storage object key or relative local path for the edited 9:16 deliverable.</summary>
     public string? EditedClipPath { get; set; }
 
     public long FileSizeBytes { get; set; }
+
+    /// <summary>Cached Gemini AI metadata for the raw highlight and edited 9:16 pre-review check.</summary>
+    public string? AiTitle { get; set; }
+    public int? AiTrimStartSeconds { get; set; }
+    public int? AiTrimEndSeconds { get; set; }
+    public string? AiHookSummary { get; set; }
+    public string? AiSubtitlesSrt { get; set; }
+    public string? AiCutOffWarning { get; set; }
+    public string? AiReviewCheckJson { get; set; }
+    public string? AiStatus { get; set; }
+    public DateTimeOffset? AiAnalyzedAt { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 

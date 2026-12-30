@@ -19,6 +19,7 @@ builder.Services.AddControllers()
 builder.Services.AddOpenApi();
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<CompanionPresenceTracker>();
+builder.Services.AddHttpClient<GeminiClipAnalyzerService>();
 
 var rawConnectionString =
     builder.Configuration.GetConnectionString("DefaultConnection")
@@ -74,6 +75,7 @@ if (autoInitDb)
     using var scope = app.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<StreamClipDbContext>();
     await db.Database.EnsureCreatedAsync();
+    await EnsureClipsSchemaUpgradedAsync(db);
 
     if (app.Environment.IsDevelopment() || seedDemoData)
     {
@@ -164,4 +166,27 @@ static string[] ResolveAllowedOrigins(IConfiguration configuration)
     }
 
     return origins.ToArray();
+}
+
+static async Task EnsureClipsSchemaUpgradedAsync(StreamClipDbContext db)
+{
+    if (!db.Database.IsNpgsql())
+    {
+        return;
+    }
+
+    const string sql = """
+        ALTER TABLE "Clips" ADD COLUMN IF NOT EXISTS "DelaySeconds" integer NOT NULL DEFAULT 0;
+        ALTER TABLE "Clips" ADD COLUMN IF NOT EXISTS "AiTitle" character varying(300);
+        ALTER TABLE "Clips" ADD COLUMN IF NOT EXISTS "AiTrimStartSeconds" integer;
+        ALTER TABLE "Clips" ADD COLUMN IF NOT EXISTS "AiTrimEndSeconds" integer;
+        ALTER TABLE "Clips" ADD COLUMN IF NOT EXISTS "AiHookSummary" character varying(2000);
+        ALTER TABLE "Clips" ADD COLUMN IF NOT EXISTS "AiSubtitlesSrt" text;
+        ALTER TABLE "Clips" ADD COLUMN IF NOT EXISTS "AiCutOffWarning" character varying(1000);
+        ALTER TABLE "Clips" ADD COLUMN IF NOT EXISTS "AiReviewCheckJson" text;
+        ALTER TABLE "Clips" ADD COLUMN IF NOT EXISTS "AiStatus" character varying(40);
+        ALTER TABLE "Clips" ADD COLUMN IF NOT EXISTS "AiAnalyzedAt" timestamp with time zone;
+        """;
+
+    await db.Database.ExecuteSqlRawAsync(sql);
 }

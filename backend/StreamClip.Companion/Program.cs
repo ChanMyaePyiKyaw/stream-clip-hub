@@ -19,6 +19,8 @@ Console.WriteLine($"API URL       : {options.ApiBaseUrl}");
 Console.WriteLine($"Companion Key : {options.CompanionKey}");
 Console.WriteLine($"OBS WebSocket : {options.ObsWebSocketUrl}");
 Console.WriteLine($"Simulate Mode : {(options.SimulateWhenObsOffline ? "ENABLED (fallback if OBS offline)" : "OFF (requires OBS)")}");
+Console.WriteLine($"FFmpeg Slicer : {(RecordingSlicer.IsFfmpegAvailable ? "AVAILABLE" : "NOT FOUND on PATH (Replay Buffer / Simulate fallback)")}");
+Console.WriteLine($"Default Delay : {options.DefaultDelaySeconds}s  |  Prefer Recording Slice: {options.PreferRecordingSlice}");
 Console.WriteLine();
 
 using var http = new HttpClient
@@ -70,58 +72,133 @@ hub.Reconnected += async _ =>
 
 hub.On<TriggerClipPayload>("TriggerClip", async payload =>
 {
-    await clipLock.WaitAsync(cts.Token);
     try
     {
+        var delaySeconds = Math.Clamp(payload.DelaySeconds, 0, 60);
         Console.WriteLine();
-        Console.WriteLine($"[TriggerClip] Received '{payload.Title}' (ClipId={payload.ClipId}, Source={payload.Source})");
+        Console.WriteLine(
+            $"[TriggerClip] Received '{payload.Title}' (ClipId={payload.ClipId}, Source={payload.Source}, Delay={delaySeconds}s)");
 
-        string? filePath = null;
-        var deleteAfterUpload = false;
-
-        if (obs.IsConnected)
+        if (delaySeconds > 0)
         {
-            Console.WriteLine("[OBS] Requesting SaveReplayBuffer...");
-            filePath = await obs.SaveReplayBufferAsync(
-                TimeSpan.FromSeconds(Math.Max(5, options.ReplaySaveTimeoutSeconds)),
-                cts.Token);
-            Console.WriteLine($"[OBS] Replay saved: {filePath}");
-        }
-        else if (options.SimulateWhenObsOffline)
-        {
-            Console.WriteLine("[SIM] OBS offline -> creating simulated clip upload...");
-            (filePath, deleteAfterUpload) = await SimulatedClipProvider.CreateClipAsync(
-                payload.ClipId,
-                options.SampleVideoPath,
-                cts.Token);
-        }
-        else
-        {
-            Console.WriteLine("[WARN] OBS is not connected and Simulate mode is OFF. Clip was NOT saved/uploaded.");
-            Console.WriteLine("       Start OBS with WebSocket + Replay Buffer, or run with --simulate.");
-            return;
+            Console.WriteLine($"[Zero-Miss] Waiting {delaySeconds}s post-trigger delay so ending reaction is captured...");
+            await Task.Delay(TimeSpan.FromSeconds(delaySeconds), cts.Token);
         }
 
+        await clipLock.WaitAsync(cts.Token);
         try
         {
-            await UploadClipAsync(http, payload.ClipId, filePath, cts.Token);
-            Console.WriteLine($"[Upload] Attached raw clip to '{payload.Title}' successfully.");
+            string? filePath = null;
+            var deleteAfterUpload = false;
+
+            if (obs.IsConnected)
+            {
+                if (options.PreferRecordingSlice)
+                {
+                    var recStatus = await obs.GetRecordStatusAsync(cts.Token);
+                    if (recStatus is not null && recStatus.OutputActive)
+                    {
+                        var slicedPath = await RecordingSlicer.TrySliceActiveRecordingAsync(
+                            obs,
+                            recStatus,
+                            payload.ClipId,
+                            delaySeconds,
+                            payload.PreBufferSeconds > 0 ? payload.PreBufferSeconds : options.DefaultPreBufferSeconds,
+                            payload.PostBufferSeconds > 0 ? payload.PostBufferSeconds : options.DefaultPostBufferSeconds,
+                            cts.Token);
+                        if (!string.IsNullOrWhiteSpace(slicedPath))
+                        {
+                            filePath = slicedPath;
+                            deleteAfterUpload = true;
+                        }
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(filePath))
+                {
+                    try
+                    {
+                        Console.WriteLine("[OBS] Requesting SaveReplayBuffer...");
+                        filePath = await obs.SaveReplayBufferAsync(
+                            TimeSpan.FromSeconds(Math.Max(5, options.ReplaySaveTimeoutSeconds)),
+                            cts.Token);
+                        Console.WriteLine($"[OBS] Replay saved: {filePath}");
+                    }
+                    catch (Exception replayEx)
+                    {
+                        Console.WriteLine($"[OBS] SaveReplayBuffer failed ({replayEx.Message}). Checking active recording fallback...");
+                        var recStatus = await obs.GetRecordStatusAsync(cts.Token);
+                        if (recStatus is not null && recStatus.OutputActive)
+                        {
+                            var slicedPath = await RecordingSlicer.TrySliceActiveRecordingAsync(
+                                obs,
+                                recStatus,
+                                payload.ClipId,
+                                delaySeconds,
+                                payload.PreBufferSeconds > 0 ? payload.PreBufferSeconds : options.DefaultPreBufferSeconds,
+                                payload.PostBufferSeconds > 0 ? payload.PostBufferSeconds : options.DefaultPostBufferSeconds,
+                                cts.Token);
+                            if (!string.IsNullOrWhiteSpace(slicedPath))
+                            {
+                                filePath = slicedPath;
+                                deleteAfterUpload = true;
+                            }
+                        }
+
+                        if (string.IsNullOrWhiteSpace(filePath))
+                        {
+                            if (options.SimulateWhenObsOffline)
+                            {
+                                Console.WriteLine("[SIM] Replay/Recording unavailable -> creating simulated clip upload...");
+                                (filePath, deleteAfterUpload) = await SimulatedClipProvider.CreateClipAsync(
+                                    payload.ClipId,
+                                    options.SampleVideoPath,
+                                    cts.Token);
+                            }
+                            else
+                            {
+                                throw;
+                            }
+                        }
+                    }
+                }
+            }
+            else if (options.SimulateWhenObsOffline)
+            {
+                Console.WriteLine("[SIM] OBS offline -> creating simulated clip upload...");
+                (filePath, deleteAfterUpload) = await SimulatedClipProvider.CreateClipAsync(
+                    payload.ClipId,
+                    options.SampleVideoPath,
+                    cts.Token);
+            }
+            else
+            {
+                Console.WriteLine("[WARN] OBS is not connected and Simulate mode is OFF. Clip was NOT saved/uploaded.");
+                Console.WriteLine("       Start OBS with WebSocket + Replay Buffer, or run with --simulate.");
+                return;
+            }
+
+            try
+            {
+                await UploadClipAsync(http, payload.ClipId, filePath, cts.Token);
+                Console.WriteLine($"[Upload] Attached raw clip to '{payload.Title}' successfully.");
+            }
+            finally
+            {
+                if (deleteAfterUpload && File.Exists(filePath))
+                {
+                    File.Delete(filePath);
+                }
+            }
         }
         finally
         {
-            if (deleteAfterUpload && File.Exists(filePath))
-            {
-                File.Delete(filePath);
-            }
+            clipLock.Release();
         }
     }
-    catch (Exception ex)
+    catch (Exception ex) when (!cts.IsCancellationRequested)
     {
         Console.WriteLine($"[ERROR] Failed handling TriggerClip: {ex.Message}");
-    }
-    finally
-    {
-        clipLock.Release();
     }
 });
 
@@ -174,7 +251,7 @@ while (!cts.IsCancellationRequested)
         }
         if (key == ConsoleKey.M)
         {
-            await TriggerLocalHotkeyMarkAsync(http, options.CompanionKey, cts.Token);
+            await TriggerLocalHotkeyMarkAsync(http, options, cts.Token);
         }
     }
 
@@ -230,16 +307,19 @@ static async Task WaitForFileReadableAsync(string path, CancellationToken cancel
     }
 }
 
-static async Task TriggerLocalHotkeyMarkAsync(HttpClient http, string companionKey, CancellationToken cancellationToken)
+static async Task TriggerLocalHotkeyMarkAsync(HttpClient http, CompanionOptions options, CancellationToken cancellationToken)
 {
     try
     {
         var response = await http.PostAsJsonAsync("api/clips/mark", new
         {
-            companionKey,
+            companionKey = options.CompanionKey,
             title = $"Hotkey Highlight ({DateTime.Now:HH:mm:ss})",
             source = "Hotkey",
-            offsetSeconds = 0
+            offsetSeconds = 0,
+            delaySeconds = options.DefaultDelaySeconds,
+            preBufferSeconds = options.DefaultPreBufferSeconds,
+            postBufferSeconds = options.DefaultPostBufferSeconds
         }, cancellationToken);
 
         if (!response.IsSuccessStatusCode)
@@ -249,7 +329,7 @@ static async Task TriggerLocalHotkeyMarkAsync(HttpClient http, string companionK
         }
         else
         {
-            Console.WriteLine("[Hotkey] Marked highlight! Waiting for TriggerClip...");
+            Console.WriteLine($"[Hotkey] Marked highlight (delay {options.DefaultDelaySeconds}s)! Waiting for TriggerClip...");
         }
     }
     catch (Exception ex)
@@ -276,7 +356,11 @@ static CompanionOptions LoadOptions(string[] args)
         ObsPassword = section["ObsPassword"] ?? string.Empty,
         SimulateWhenObsOffline = bool.TryParse(section["SimulateWhenObsOffline"], out var sim) && sim,
         SampleVideoPath = section["SampleVideoPath"] ?? string.Empty,
-        ReplaySaveTimeoutSeconds = int.TryParse(section["ReplaySaveTimeoutSeconds"], out var timeout) ? timeout : 20
+        ReplaySaveTimeoutSeconds = int.TryParse(section["ReplaySaveTimeoutSeconds"], out var timeout) ? timeout : 20,
+        DefaultDelaySeconds = int.TryParse(section["DefaultDelaySeconds"], out var defDelay) ? defDelay : 10,
+        DefaultPreBufferSeconds = int.TryParse(section["DefaultPreBufferSeconds"], out var defPre) ? defPre : 90,
+        DefaultPostBufferSeconds = int.TryParse(section["DefaultPostBufferSeconds"], out var defPost) ? defPost : 15,
+        PreferRecordingSlice = bool.TryParse(section["PreferRecordingSlice"], out var prefSlice) && prefSlice
     };
 
     foreach (var arg in args)
@@ -284,6 +368,15 @@ static CompanionOptions LoadOptions(string[] args)
         if (arg.Equals("--simulate", StringComparison.OrdinalIgnoreCase))
         {
             options.SimulateWhenObsOffline = true;
+        }
+        else if (arg.Equals("--prefer-recording-slice", StringComparison.OrdinalIgnoreCase))
+        {
+            options.PreferRecordingSlice = true;
+        }
+        else if (arg.StartsWith("--delay=", StringComparison.OrdinalIgnoreCase) &&
+                 int.TryParse(arg["--delay=".Length..], out var cliDelay))
+        {
+            options.DefaultDelaySeconds = Math.Clamp(cliDelay, 0, 60);
         }
         else if (arg.StartsWith("--key=", StringComparison.OrdinalIgnoreCase))
         {
@@ -316,4 +409,7 @@ internal sealed record TriggerClipPayload(
     string CompanionKey,
     string Title,
     int OffsetSeconds,
-    string Source);
+    string Source,
+    int DelaySeconds = 0,
+    int PreBufferSeconds = 90,
+    int PostBufferSeconds = 15);

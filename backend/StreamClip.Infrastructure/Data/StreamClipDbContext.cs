@@ -45,6 +45,10 @@ public class StreamClipDbContext(DbContextOptions<StreamClipDbContext> options) 
         modelBuilder.Entity<ClipItem>(entity =>
         {
             entity.Property(c => c.Title).HasMaxLength(255).IsRequired();
+            entity.Property(c => c.AiTitle).HasMaxLength(300);
+            entity.Property(c => c.AiHookSummary).HasMaxLength(2000);
+            entity.Property(c => c.AiCutOffWarning).HasMaxLength(1000);
+            entity.Property(c => c.AiStatus).HasMaxLength(40);
             entity.HasOne(c => c.StreamSession)
                 .WithMany(s => s.Clips)
                 .HasForeignKey(c => c.StreamSessionId)

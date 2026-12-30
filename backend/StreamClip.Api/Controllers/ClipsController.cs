@@ -1,8 +1,10 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using System.Text;
 using StreamClip.Api.Contracts;
 using StreamClip.Api.Hubs;
+using StreamClip.Api.Services;
 using StreamClip.Core.Entities;
 using StreamClip.Core.Enums;
 using StreamClip.Core.Interfaces;
@@ -15,7 +17,9 @@ namespace StreamClip.Api.Controllers;
 public class ClipsController(
     StreamClipDbContext db,
     IMediaStorageService storage,
-    IHubContext<StreamTriggerHub> hub) : ControllerBase
+    IHubContext<StreamTriggerHub> hub,
+    GeminiClipAnalyzerService aiAnalyzer,
+    ILogger<ClipsController> logger) : ControllerBase
 {
     private static readonly HashSet<string> AllowedExtensions =
         new(StringComparer.OrdinalIgnoreCase) { ".mp4", ".mov", ".mkv", ".webm" };
@@ -38,12 +42,11 @@ public class ClipsController(
             query = query.Where(c => c.Status == status.Value);
         }
 
-        var items = await query
+        var entities = await query
             .OrderByDescending(c => c.CreatedAt)
-            .Select(c => ToDto(c))
             .ToListAsync(cancellationToken);
 
-        return Ok(items);
+        return Ok(entities.Select(ToDto).ToList());
     }
 
     /// <summary>
@@ -84,6 +87,10 @@ public class ClipsController(
             db.Sessions.Add(session);
         }
 
+        var delaySeconds = Math.Clamp(request.DelaySeconds, 0, 60);
+        var preBufferSeconds = Math.Clamp(request.PreBufferSeconds <= 0 ? 90 : request.PreBufferSeconds, 15, 300);
+        var postBufferSeconds = Math.Clamp(request.PostBufferSeconds < 0 ? 15 : request.PostBufferSeconds, 0, 60);
+
         var clip = new ClipItem
         {
             StreamSessionId = session.Id,
@@ -92,6 +99,7 @@ public class ClipsController(
                 : request.Title.Trim(),
             Source = request.Source,
             OffsetSeconds = Math.Max(0, request.OffsetSeconds),
+            DelaySeconds = delaySeconds,
             Status = ClipStatus.New
         };
 
@@ -106,6 +114,9 @@ public class ClipsController(
                 companionKey = channel.CompanionKey,
                 clip.Title,
                 clip.OffsetSeconds,
+                clip.DelaySeconds,
+                preBufferSeconds,
+                postBufferSeconds,
                 source = clip.Source.ToString()
             }, cancellationToken);
 
@@ -200,6 +211,15 @@ public class ClipsController(
             companionKey = session.Channel?.CompanionKey;
         }
 
+        try
+        {
+            await aiAnalyzer.AnalyzeRawClipAsync(clip.Id, force: false, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Auto Gemini raw analysis skipped for Clip {ClipId}.", clip.Id);
+        }
+
         if (!string.IsNullOrWhiteSpace(companionKey))
         {
             await hub.Clients.Group(StreamTriggerHub.ChannelGroup(companionKey))
@@ -243,10 +263,111 @@ public class ClipsController(
         clip.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
 
+        try
+        {
+            await aiAnalyzer.AnalyzeEditedClipAsync(clip.Id, force: true, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Auto Gemini 9:16 pre-check skipped for Clip {ClipId}.", clip.Id);
+        }
+
         await NotifyClipsChangedAsync(clip.StreamSession?.Channel?.CompanionKey, clip.Id, "edited-uploaded", cancellationToken);
 
         var loaded = await LoadClipDtoAsync(clip.Id, cancellationToken);
         return Ok(loaded);
+    }
+
+    /// <summary>Triggers or returns cached Gemini AI analysis for a raw clip.</summary>
+    [HttpPost("{clipId:guid}/analyze-raw")]
+    public async Task<ActionResult<ClipItemDto>> AnalyzeRawClip(
+        Guid clipId,
+        [FromQuery] bool force = false,
+        CancellationToken cancellationToken = default)
+    {
+        var analyzed = await aiAnalyzer.AnalyzeRawClipAsync(clipId, force, cancellationToken);
+        if (analyzed is null)
+        {
+            return NotFound(new { error = "Clip not found." });
+        }
+
+        var loaded = await LoadClipDtoAsync(clipId, cancellationToken);
+        var companionKey = await db.Clips
+            .AsNoTracking()
+            .Where(c => c.Id == clipId)
+            .Select(c => c.StreamSession!.Channel!.CompanionKey)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        await NotifyClipsChangedAsync(companionKey, clipId, "ai-raw-analyzed", cancellationToken);
+        return Ok(loaded);
+    }
+
+    /// <summary>Runs or returns cached Gemini AI 9:16 Safe-Zone / Hook / Audio pre-review check.</summary>
+    [HttpPost("{clipId:guid}/analyze-edited")]
+    public async Task<ActionResult<ClipItemDto>> AnalyzeEditedClip(
+        Guid clipId,
+        [FromQuery] bool force = false,
+        CancellationToken cancellationToken = default)
+    {
+        var check = await aiAnalyzer.AnalyzeEditedClipAsync(clipId, force, cancellationToken);
+        if (check is null)
+        {
+            return NotFound(new { error = "Clip not found." });
+        }
+
+        var loaded = await LoadClipDtoAsync(clipId, cancellationToken);
+        var companionKey = await db.Clips
+            .AsNoTracking()
+            .Where(c => c.Id == clipId)
+            .Select(c => c.StreamSession!.Channel!.CompanionKey)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        await NotifyClipsChangedAsync(companionKey, clipId, "ai-edited-checked", cancellationToken);
+        return Ok(loaded);
+    }
+
+    /// <summary>Downloads AI-generated Burmese/English .srt subtitles for a clip.</summary>
+    [HttpGet("{clipId:guid}/subtitles.srt")]
+    public async Task<IActionResult> DownloadSubtitles(
+        Guid clipId,
+        CancellationToken cancellationToken)
+    {
+        var clip = await db.Clips.FirstOrDefaultAsync(c => c.Id == clipId, cancellationToken);
+        if (clip is null)
+        {
+            return NotFound(new { error = "Clip not found." });
+        }
+
+        if (string.IsNullOrWhiteSpace(clip.AiSubtitlesSrt))
+        {
+            await aiAnalyzer.AnalyzeRawClipAsync(clipId, force: false, cancellationToken);
+            clip = await db.Clips.AsNoTracking().FirstOrDefaultAsync(c => c.Id == clipId, cancellationToken);
+        }
+
+        if (clip is null || string.IsNullOrWhiteSpace(clip.AiSubtitlesSrt))
+        {
+            return NotFound(new { error = "Subtitles not available yet." });
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(clip.AiSubtitlesSrt);
+        return File(bytes, "application/x-subrip; charset=utf-8", $"streamclip-{clipId:N}.srt");
+    }
+
+    /// <summary>Scans a public YouTube VOD URL with Gemini multimodal AI to suggest highlight timestamps.</summary>
+    [HttpPost("analyze-vod")]
+    public async Task<ActionResult<AnalyzeVodResponseDto>> AnalyzeYoutubeVod(
+        [FromBody] AnalyzeVodRequest request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await aiAnalyzer.AnalyzeYoutubeVodAsync(request, cancellationToken);
+            return Ok(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
     }
 
     [HttpGet("{clipId:guid}/media/{kind}")]
@@ -397,15 +518,15 @@ public class ClipsController(
 
     private async Task<ClipItemDto?> LoadClipDtoAsync(Guid clipId, CancellationToken cancellationToken)
     {
-        return await db.Clips
+        var entity = await db.Clips
             .AsNoTracking()
             .Include(c => c.StreamSession)
             .ThenInclude(s => s!.Channel)
             .Include(c => c.Comments)
             .ThenInclude(r => r.Author)
-            .Where(c => c.Id == clipId)
-            .Select(c => ToDto(c))
-            .FirstOrDefaultAsync(cancellationToken);
+            .FirstOrDefaultAsync(c => c.Id == clipId, cancellationToken);
+
+        return entity is null ? null : ToDto(entity);
     }
 
     private static ClipItemDto ToDto(ClipItem c) => new(
@@ -418,9 +539,19 @@ public class ClipsController(
         c.Source,
         c.Status,
         c.OffsetSeconds,
+        c.DelaySeconds,
         !string.IsNullOrWhiteSpace(c.RawClipPath),
         !string.IsNullOrWhiteSpace(c.EditedClipPath),
         c.FileSizeBytes,
+        c.AiTitle,
+        c.AiTrimStartSeconds,
+        c.AiTrimEndSeconds,
+        c.AiHookSummary,
+        !string.IsNullOrWhiteSpace(c.AiSubtitlesSrt),
+        c.AiCutOffWarning,
+        GeminiClipAnalyzerService.ParseReviewCheck(c.AiReviewCheckJson),
+        c.AiStatus,
+        c.AiAnalyzedAt,
         c.CreatedAt,
         c.Comments
             .OrderBy(r => r.VideoTimestampSeconds)

@@ -34,7 +34,10 @@ public record MarkHighlightRequest(
     string CompanionKey,
     string? Title,
     TriggerSource Source,
-    int OffsetSeconds);
+    int OffsetSeconds,
+    int DelaySeconds = 0,
+    int PreBufferSeconds = 90,
+    int PostBufferSeconds = 15);
 
 public record UpdateClipStatusRequest(ClipStatus Status);
 
@@ -47,6 +50,38 @@ public record ReviewCommentDto(
     string Body,
     DateTimeOffset CreatedAt);
 
+public record AiReviewCheckDto(
+    string SafeZoneStatus,
+    string SafeZoneNote,
+    string HookStrength,
+    string HookNote,
+    string AudioClarity,
+    string AudioNote,
+    string OverallNote,
+    bool IsDemoMode,
+    string ModelUsed,
+    DateTimeOffset CheckedAt);
+
+public record AnalyzeVodRequest(
+    string YouTubeUrl,
+    string? CompanionKey = null,
+    string? Language = "my");
+
+public record VodHighlightSuggestionDto(
+    int StartSeconds,
+    int EndSeconds,
+    string TimestampRange,
+    string Title,
+    string Reason,
+    string ConfidenceLabel);
+
+public record AnalyzeVodResponseDto(
+    string YouTubeUrl,
+    bool IsDemoMode,
+    string ModelUsed,
+    string Summary,
+    IReadOnlyList<VodHighlightSuggestionDto> Highlights);
+
 public record ClipItemDto(
     Guid Id,
     Guid StreamSessionId,
@@ -57,8 +92,18 @@ public record ClipItemDto(
     TriggerSource Source,
     ClipStatus Status,
     int OffsetSeconds,
+    int DelaySeconds,
     bool HasRawClip,
     bool HasEditedClip,
     long FileSizeBytes,
+    string? AiTitle,
+    int? AiTrimStartSeconds,
+    int? AiTrimEndSeconds,
+    string? AiHookSummary,
+    bool HasSubtitles,
+    string? AiCutOffWarning,
+    AiReviewCheckDto? AiReviewCheck,
+    string? AiStatus,
+    DateTimeOffset? AiAnalyzedAt,
     DateTimeOffset CreatedAt,
     IReadOnlyList<ReviewCommentDto> Comments);

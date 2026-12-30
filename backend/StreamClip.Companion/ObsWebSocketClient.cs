@@ -160,6 +160,95 @@ public sealed class ObsWebSocketClient : IAsyncDisposable
         }
     }
 
+    public async Task<ObsRecordStatus?> GetRecordStatusAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var response = await SendRequestAsync("GetRecordStatus", TimeSpan.FromSeconds(5), cancellationToken);
+            if (!response.TryGetProperty("responseData", out var data))
+            {
+                return null;
+            }
+
+            var active = data.TryGetProperty("outputActive", out var aEl) && aEl.GetBoolean();
+            var timecode = data.TryGetProperty("outputTimecode", out var tcEl) ? tcEl.GetString() ?? "00:00:00.000" : "00:00:00.000";
+            var durationMs = data.TryGetProperty("outputDuration", out var dEl) && dEl.TryGetInt64(out var ms) ? ms : 0;
+            return new ObsRecordStatus(active, timecode, durationMs);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<string?> GetRecordDirectoryAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var response = await SendRequestAsync("GetRecordDirectory", TimeSpan.FromSeconds(5), cancellationToken);
+            if (response.TryGetProperty("responseData", out var data) &&
+                data.TryGetProperty("recordDirectory", out var dirEl))
+            {
+                return dirEl.GetString();
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<JsonElement> SendRequestAsync(
+        string requestType,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var socket = _socket;
+        if (!_isConnected || socket is null || socket.State != WebSocketState.Open)
+        {
+            throw new InvalidOperationException("OBS WebSocket is not connected.");
+        }
+
+        var requestId = Guid.NewGuid().ToString("N");
+        var responseTcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingRequests[requestId] = responseTcs;
+
+        try
+        {
+            var payload = JsonSerializer.Serialize(new
+            {
+                op = 6,
+                d = new
+                {
+                    requestType,
+                    requestId
+                }
+            });
+
+            await SendRawAsync(socket, payload, cancellationToken);
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(timeout);
+
+            var response = await responseTcs.Task.WaitAsync(timeoutCts.Token);
+            var status = response.GetProperty("requestStatus");
+            var ok = status.GetProperty("result").GetBoolean();
+            if (!ok)
+            {
+                var comment = status.TryGetProperty("comment", out var c) ? c.GetString() : "Unknown OBS error";
+                var code = status.TryGetProperty("code", out var cd) ? cd.GetInt32() : -1;
+                throw new InvalidOperationException($"OBS {requestType} failed (code {code}: {comment}).");
+            }
+
+            return response;
+        }
+        finally
+        {
+            _pendingRequests.TryRemove(requestId, out _);
+        }
+    }
+
     private async Task ReceiveLoopAsync(ClientWebSocket socket, CancellationToken cancellationToken)
     {
         try
@@ -346,3 +435,5 @@ public sealed class ObsWebSocketClient : IAsyncDisposable
         _sendLock.Dispose();
     }
 }
+
+public sealed record ObsRecordStatus(bool OutputActive, string OutputTimecode, long OutputDurationMs);

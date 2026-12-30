@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 import { getApiOrigin } from '../config/app-config';
 import {
+  AnalyzeVodResponseDto,
   ChannelDto,
   ClipItemDto,
   ClipStatus,
@@ -63,8 +64,37 @@ export class StreamClipApiService {
     title?: string;
     source: TriggerSource;
     offsetSeconds: number;
+    delaySeconds?: number;
+    preBufferSeconds?: number;
+    postBufferSeconds?: number;
   }): Observable<ClipItemDto> {
     return this.http.post<ClipItemDto>(`${this.baseUrl}/clips/mark`, payload);
+  }
+
+  analyzeRawClip(clipId: string, force = false): Observable<ClipItemDto> {
+    const params = force ? new HttpParams().set('force', 'true') : undefined;
+    return this.http.post<ClipItemDto>(`${this.baseUrl}/clips/${clipId}/analyze-raw`, {}, { params });
+  }
+
+  analyzeEditedClip(clipId: string, force = false): Observable<ClipItemDto> {
+    const params = force ? new HttpParams().set('force', 'true') : undefined;
+    return this.http.post<ClipItemDto>(
+      `${this.baseUrl}/clips/${clipId}/analyze-edited`,
+      {},
+      { params }
+    );
+  }
+
+  analyzeYoutubeVod(payload: {
+    youTubeUrl: string;
+    companionKey?: string;
+    language?: string;
+  }): Observable<AnalyzeVodResponseDto> {
+    return this.http.post<AnalyzeVodResponseDto>(`${this.baseUrl}/clips/analyze-vod`, payload);
+  }
+
+  subtitlesUrl(clipId: string): string {
+    return `${this.baseUrl}/clips/${clipId}/subtitles.srt`;
   }
 
   uploadRawClip(sessionId: string, file: File, title?: string): Observable<ClipItemDto> {

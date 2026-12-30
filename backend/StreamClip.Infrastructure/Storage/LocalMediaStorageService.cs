@@ -41,6 +41,12 @@ public class LocalMediaStorageService : IMediaStorageService
 
     public bool Exists(string storageKey) => File.Exists(ResolveSafePath(storageKey));
 
+    public string? GetLocalFilePath(string storageKey)
+    {
+        var path = ResolveSafePath(storageKey);
+        return File.Exists(path) ? path : null;
+    }
+
     private string ResolveSafePath(string storageKey)
     {
         var safeFileName = Path.GetFileName(storageKey);

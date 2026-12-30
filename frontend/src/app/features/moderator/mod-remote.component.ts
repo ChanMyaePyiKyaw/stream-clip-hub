@@ -2,24 +2,30 @@ import { CommonModule, DatePipe } from '@angular/common';
 import { Component, DestroyRef, OnInit, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
+import { I18nService } from '../../core/i18n/i18n.service';
 import { ClipItemDto, CompanionStatusDto } from '../../core/models/clip.models';
 import { StreamClipApiService } from '../../core/services/stream-clip-api.service';
 import { StreamHubService } from '../../core/services/stream-hub.service';
+import { statusBadgeClass } from '../../core/utils/clip-ui.utils';
 
 @Component({
   selector: 'app-mod-remote',
   standalone: true,
-  imports: [CommonModule, FormsModule, DatePipe],
+  imports: [CommonModule, FormsModule, DatePipe, RouterLink],
   template: `
-    <div class="card" style="max-width: 560px; margin: 0 auto">
-      <h2 style="margin-top: 0">Moderator Quick-Clip Remote</h2>
-      <p class="muted">
-        Tap once while watching the stream to mark a highlight timestamp and trigger OBS Replay Buffer.
-      </p>
-
-      <div style="display: grid; gap: 12px">
+    <div class="card" style="max-width: 600px; margin: 0 auto">
+      <div class="row" style="justify-content: space-between; align-items: flex-start">
         <div>
-          <label class="muted">Channel Companion Key</label>
+          <h2 style="margin: 0 0 6px; font-size: 22px">{{ i18n.t().modTitle }}</h2>
+          <p class="muted" style="margin-top: 0">{{ i18n.t().modSub }}</p>
+        </div>
+        <a routerLink="/streamer" class="btn btn-sm">{{ i18n.t().openVodFinderLink }}</a>
+      </div>
+
+      <div class="stack">
+        <div>
+          <label class="field-label">{{ i18n.t().companionKeyLabel }}</label>
           <input
             class="input"
             [(ngModel)]="companionKey"
@@ -27,19 +33,25 @@ import { StreamHubService } from '../../core/services/stream-hub.service';
             placeholder="demo-obs-key-001"
           />
           @if (companionStatus(); as status) {
-            <div class="row" style="margin-top: 8px">
+            <div class="row" style="margin-top: 10px">
               <span
                 class="badge"
-                [style.borderColor]="status.isOnline ? 'var(--success)' : 'var(--border)'"
+                [style.borderColor]="status.isOnline ? 'rgba(16, 185, 129, 0.5)' : 'var(--border)'"
               >
-                Companion: {{ status.isOnline ? 'Online' : 'Offline' }}
+                <span class="dot" [class.dot-online]="status.isOnline"></span>
+                {{ status.isOnline ? i18n.t().companionOnline : i18n.t().companionOffline }}
               </span>
               @if (status.isOnline) {
                 <span
                   class="badge"
-                  [style.borderColor]="status.obsConnected ? 'var(--success)' : 'var(--warning)'"
+                  [style.borderColor]="status.obsConnected ? 'rgba(16, 185, 129, 0.5)' : 'rgba(245, 158, 11, 0.5)'"
                 >
-                  OBS: {{ status.obsConnected ? 'Connected' : 'Waiting / Simulated' }}
+                  <span
+                    class="dot"
+                    [class.dot-online]="status.obsConnected"
+                    [class.dot-warn]="!status.obsConnected"
+                  ></span>
+                  {{ status.obsConnected ? i18n.t().obsConnected : i18n.t().obsSimulated }}
                 </span>
               }
             </div>
@@ -47,54 +59,109 @@ import { StreamHubService } from '../../core/services/stream-hub.service';
         </div>
 
         <div>
-          <label class="muted">Quick Note / Label (optional)</label>
+          <label class="field-label">{{ i18n.t().quickPresetsLabel }}</label>
+          <div class="filter-pills">
+            @for (preset of quickPresets; track preset) {
+              <button
+                type="button"
+                class="pill"
+                [class.active]="clipTitle === preset"
+                (click)="clipTitle = preset"
+              >
+                {{ preset }}
+              </button>
+            }
+          </div>
+        </div>
+
+        <div>
+          <label class="field-label">{{ i18n.t().noteLabel }}</label>
           <input
             class="input"
             [(ngModel)]="clipTitle"
-            placeholder="e.g. Funny fail / Savage moment"
+            [placeholder]="i18n.t().noteInputPlaceholder"
           />
         </div>
 
         <div>
-          <label class="muted">Stream Elapsed Seconds (optional)</label>
+          <label class="field-label">{{ i18n.t().captureDelayLabel }}</label>
+          <div class="filter-pills">
+            @for (sec of delayPresets; track sec) {
+              <button
+                type="button"
+                class="pill"
+                [class.active]="delaySeconds() === sec"
+                (click)="delaySeconds.set(sec)"
+              >
+                {{ sec }}s
+              </button>
+            }
+          </div>
+          <div class="muted" style="margin-top: 6px; font-size: 12px">
+            {{ i18n.t().captureDelayHint }}
+          </div>
+        </div>
+
+        <div>
+          <label class="field-label">{{ i18n.t().elapsedLabel }}</label>
           <input class="input" type="number" min="0" [(ngModel)]="offsetSeconds" />
         </div>
 
         <button
+          type="button"
           class="btn btn-primary"
-          style="justify-content: center; padding: 16px; font-size: 16px"
+          style="justify-content: center; padding: 16px; font-size: 16px; font-weight: 700"
           (click)="markClip()"
           [disabled]="busy() || !companionKey.trim()"
         >
-          {{ busy() ? 'Marking...' : 'MARK HIGHLIGHT CLIP' }}
+          {{ busy() ? i18n.t().markingBtn : i18n.t().markBtn }}
         </button>
 
         @if (feedback()) {
-          <div class="card" style="background: var(--bg); margin: 0">
+          <div class="card-subtle" style="border-color: rgba(59, 130, 246, 0.5)">
             {{ feedback() }}
           </div>
         }
       </div>
 
-      <h4 style="margin-top: 22px">Recent Marked Highlights</h4>
+      <h4 style="margin: 24px 0 10px">{{ i18n.t().recentMarksTitle }}</h4>
       @for (c of recentMarks(); track c.id) {
-        <div class="row" style="justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border)">
-          <span>{{ c.title }}</span>
+        <div
+          class="row"
+          style="justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--border)"
+        >
+          <div class="row" style="gap: 8px">
+            <span>{{ c.title }}</span>
+            @if (c.delaySeconds > 0) {
+              <span class="badge">{{ i18n.t().delayBadge.replace('{sec}', c.delaySeconds.toString()) }}</span>
+            }
+            <span class="badge" [ngClass]="statusBadgeClass(c.status)">
+              {{ i18n.statusLabel(c.status) }}
+            </span>
+          </div>
           <span class="muted">{{ c.createdAt | date: 'shortTime' }}</span>
         </div>
+      } @empty {
+        <div class="empty-box muted">{{ i18n.t().noRecentMarks }}</div>
       }
     </div>
   `,
 })
 export class ModRemoteComponent implements OnInit {
+  readonly i18n = inject(I18nService);
   private readonly api = inject(StreamClipApiService);
   private readonly hub = inject(StreamHubService);
   private readonly destroyRef = inject(DestroyRef);
+
+  readonly statusBadgeClass = statusBadgeClass;
+  readonly quickPresets = ['Savage / Clutch', 'Funny Fail', 'Epic Moment', 'Q&A Highlight'];
+  readonly delayPresets = [0, 10, 15];
 
   companionKey = 'demo-obs-key-001';
   clipTitle = '';
   offsetSeconds = 0;
 
+  readonly delaySeconds = signal(10);
   readonly busy = signal(false);
   readonly feedback = signal('');
   readonly recentMarks = signal<ClipItemDto[]>([]);
@@ -142,17 +209,20 @@ export class ModRemoteComponent implements OnInit {
         title: this.clipTitle.trim() || undefined,
         source: 'ModButton',
         offsetSeconds: Number(this.offsetSeconds) || 0,
+        delaySeconds: this.delaySeconds(),
+        preBufferSeconds: 90,
+        postBufferSeconds: Math.max(15, this.delaySeconds()),
       })
       .subscribe({
         next: (created) => {
           this.busy.set(false);
           this.clipTitle = '';
-          this.feedback.set(`Marked: "${created.title}" (SignalR TriggerClip sent)`);
+          this.feedback.set(this.i18n.t().markSuccess.replace('{title}', created.title));
           this.loadRecent();
         },
         error: () => {
           this.busy.set(false);
-          this.feedback.set('Failed to mark clip. Verify Companion Key and backend API.');
+          this.feedback.set(this.i18n.t().markFailed);
         },
       });
   }

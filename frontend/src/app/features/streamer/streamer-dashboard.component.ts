@@ -1,244 +1,516 @@
 import { CommonModule, DatePipe } from '@angular/common';
-import { Component, DestroyRef, OnInit, inject, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { forkJoin, map } from 'rxjs';
+import { I18nService } from '../../core/i18n/i18n.service';
 import {
+  AnalyzeVodResponseDto,
   ChannelDto,
   ClipItemDto,
   ClipStatus,
   SessionDto,
   StreamPlatform,
+  VodHighlightSuggestionDto,
 } from '../../core/models/clip.models';
 import { StreamClipApiService } from '../../core/services/stream-clip-api.service';
 import { StreamHubService } from '../../core/services/stream-hub.service';
+import { statusBadgeClass } from '../../core/utils/clip-ui.utils';
+
+type StreamerFilter = 'ALL' | 'PendingReview' | 'ChangesRequested' | 'Approved' | 'IN_PROGRESS';
 
 @Component({
   selector: 'app-streamer-dashboard',
   standalone: true,
   imports: [CommonModule, FormsModule, DatePipe],
   template: `
+    <div style="margin-bottom: 18px">
+      <h2 style="margin: 0 0 4px; font-size: 22px">{{ i18n.t().streamerHeader }}</h2>
+      <div class="muted">{{ i18n.t().streamerSub }}</div>
+    </div>
+
     <div class="grid-2">
       <div class="card">
-        <h3>Your Stream Channels</h3>
-        @if (channels().length === 0) {
-          <p class="muted">No channels yet. Create one to get your Companion Key.</p>
-        } @else {
-          @for (ch of channels(); track ch.id) {
-            <div class="card" style="margin-bottom: 10px; background: var(--bg)">
-              <div class="row" style="justify-content: space-between">
-                <strong>{{ ch.channelName }}</strong>
-                <span class="badge">{{ ch.platform }}</span>
-              </div>
-              <div class="row muted" style="margin-top: 6px; gap: 8px">
-                <span>Companion Key: <code>{{ ch.companionKey }}</code></span>
-                <button
-                  class="btn"
-                  style="padding: 2px 8px; font-size: 12px"
-                  (click)="copyKey(ch.companionKey)"
-                >
-                  {{ copiedKey() === ch.companionKey ? 'Copied!' : 'Copy' }}
-                </button>
-              </div>
-              <div class="row" style="margin-top: 8px">
-                <span
-                  class="badge"
-                  [style.borderColor]="ch.isCompanionOnline ? 'var(--success)' : 'var(--border)'"
-                >
-                  Companion: {{ ch.isCompanionOnline ? 'Online' : 'Offline' }}
-                </span>
-                @if (ch.isCompanionOnline) {
-                  <span
-                    class="badge"
-                    [style.borderColor]="ch.obsConnected ? 'var(--success)' : 'var(--warning)'"
-                  >
-                    OBS: {{ ch.obsConnected ? 'Connected' : 'Waiting / Simulated' }}
-                  </span>
-                }
-              </div>
-            </div>
-          }
-        }
-
-        <h4 style="margin-top: 16px">Add Channel</h4>
-        <div class="row">
-          <input
-            class="input"
-            placeholder="Channel Name (e.g. MLBB Pro Live)"
-            [(ngModel)]="newChannelName"
-          />
-          <select class="select" [(ngModel)]="newChannelPlatform">
-            <option value="YouTube">YouTube</option>
-            <option value="Facebook">Facebook</option>
-          </select>
-          <button class="btn btn-primary" (click)="createChannel()" [disabled]="busy()">
-            + Add Channel
+        <div class="row" style="justify-content: space-between; margin-bottom: 12px">
+          <h3 class="section-title">{{ i18n.t().channelsTitle }}</h3>
+          <button
+            type="button"
+            class="btn btn-sm"
+            (click)="showAddChannel.set(!showAddChannel())"
+          >
+            {{ showAddChannel() ? i18n.t().hideForm : i18n.t().addChannelToggle }}
           </button>
         </div>
+
+        @if (showAddChannel()) {
+          <div class="card-subtle stack" style="margin-bottom: 14px">
+            <input
+              class="input"
+              [placeholder]="i18n.t().channelNamePlaceholder"
+              [(ngModel)]="newChannelName"
+            />
+            <div class="row">
+              <select class="select" style="flex: 1" [(ngModel)]="newChannelPlatform">
+                <option value="YouTube">YouTube</option>
+                <option value="Facebook">Facebook</option>
+              </select>
+              <button
+                type="button"
+                class="btn btn-primary"
+                (click)="createChannel()"
+                [disabled]="busy() || !newChannelName.trim()"
+              >
+                {{ i18n.t().createChannelBtn }}
+              </button>
+            </div>
+          </div>
+        }
+
+        @if (channels().length === 0) {
+          <div class="empty-box muted">{{ i18n.t().noChannels }}</div>
+        } @else {
+          <div class="stack">
+            @for (ch of channels(); track ch.id) {
+              <div class="card-subtle">
+                <div class="row" style="justify-content: space-between">
+                  <strong>{{ ch.channelName }}</strong>
+                  <span class="badge">{{ ch.platform }}</span>
+                </div>
+
+                <div class="row muted" style="margin-top: 8px; gap: 8px">
+                  <span>{{ i18n.t().companionKeyLabel }}: <code>{{ ch.companionKey }}</code></span>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    (click)="copyKey(ch.companionKey)"
+                  >
+                    {{ copiedKey() === ch.companionKey ? i18n.t().copied : i18n.t().copy }}
+                  </button>
+                </div>
+
+                <div class="row" style="margin-top: 10px">
+                  <span
+                    class="badge"
+                    [style.borderColor]="ch.isCompanionOnline ? 'rgba(16, 185, 129, 0.5)' : 'var(--border)'"
+                  >
+                    <span class="dot" [class.dot-online]="ch.isCompanionOnline"></span>
+                    {{ ch.isCompanionOnline ? i18n.t().companionOnline : i18n.t().companionOffline }}
+                  </span>
+                  @if (ch.isCompanionOnline) {
+                    <span
+                      class="badge"
+                      [style.borderColor]="ch.obsConnected ? 'rgba(16, 185, 129, 0.5)' : 'rgba(245, 158, 11, 0.5)'"
+                    >
+                      <span
+                        class="dot"
+                        [class.dot-online]="ch.obsConnected"
+                        [class.dot-warn]="!ch.obsConnected"
+                      ></span>
+                      {{ ch.obsConnected ? i18n.t().obsConnected : i18n.t().obsSimulated }}
+                    </span>
+                  }
+                </div>
+              </div>
+            }
+          </div>
+        }
       </div>
 
       <div class="card">
-        <h3>Phase 0 Pilot: Upload 60s OBS Replay Clip</h3>
-        <p class="muted">
-          Save a 60s clip using OBS Replay Buffer (Hotkey) and drop it here for your editor.
-        </p>
+        <h3 class="section-title">{{ i18n.t().uploadCardTitle }}</h3>
+        <p class="muted" style="margin-top: 0">{{ i18n.t().uploadCardSub }}</p>
 
-        <div style="display: grid; gap: 10px">
-          <select class="select" [(ngModel)]="selectedSessionId">
-            @for (s of sessions(); track s.id) {
-              <option [value]="s.id">{{ s.label }}</option>
-            }
-          </select>
+        <div class="stack">
+          <div>
+            <label class="field-label">{{ i18n.t().selectSessionLabel }}</label>
+            <select class="select" [(ngModel)]="selectedSessionId">
+              @for (s of sessions(); track s.id) {
+                <option [value]="s.id">{{ s.label }}</option>
+              }
+            </select>
+          </div>
 
           <input
             class="input"
-            placeholder="Clip title (optional, e.g. 1v4 Clutch)"
+            [placeholder]="i18n.t().clipTitlePlaceholder"
             [(ngModel)]="uploadTitle"
           />
 
-          <input
-            type="file"
-            accept=".mp4,.mov,.mkv,.webm"
-            (change)="onRawFileSelected($event)"
-          />
+          <div class="file-picker">
+            <input
+              type="file"
+              accept=".mp4,.mov,.mkv,.webm"
+              (change)="onRawFileSelected($event)"
+            />
+          </div>
 
           <button
+            type="button"
             class="btn btn-primary"
+            style="justify-content: center"
             (click)="uploadRawClip()"
             [disabled]="!selectedRawFile || !selectedSessionId || busy()"
           >
-            Upload 60s Raw Clip
+            {{ busy() ? i18n.t().uploadingRaw : i18n.t().uploadRawBtn }}
           </button>
         </div>
 
         @if (statusMessage()) {
-          <p class="muted" style="margin-top: 10px">{{ statusMessage() }}</p>
+          <p class="muted" style="margin: 10px 0 0">{{ statusMessage() }}</p>
         }
       </div>
     </div>
 
     <div class="card">
-      <div class="row" style="justify-content: space-between; margin-bottom: 12px">
-        <h3 style="margin: 0">Clips &amp; Streamer Review</h3>
-        <button class="btn" (click)="loadAll()">Refresh</button>
+      <div class="row" style="justify-content: space-between; margin-bottom: 8px">
+        <div>
+          <h3 class="section-title">🎬 {{ i18n.t().vodFinderTitle }}</h3>
+          <div class="muted">{{ i18n.t().vodFinderSub }}</div>
+        </div>
+        @if (vodResult(); as res) {
+          <span class="badge">
+            {{ res.isDemoMode ? i18n.t().aiBadgeDemo : i18n.t().aiBadgeLive }} · {{ res.modelUsed }}
+          </span>
+        }
       </div>
 
-      @for (clip of clips(); track clip.id) {
-        <div class="card" style="background: var(--bg)">
-          <div class="row" style="justify-content: space-between; margin-bottom: 8px">
-            <div>
-              <strong>{{ clip.title }}</strong>
-              <div class="muted">
-                {{ clip.channelName }} ({{ clip.platform }}) · {{ clip.source }} ·
-                {{ clip.createdAt | date: 'short' }}
+      <div class="row" style="margin-top: 12px">
+        <input
+          class="input"
+          style="flex: 1; min-width: 240px"
+          [(ngModel)]="vodUrl"
+          [placeholder]="i18n.t().vodUrlPlaceholder"
+        />
+        <button
+          type="button"
+          class="btn btn-primary"
+          (click)="analyzeVod()"
+          [disabled]="vodBusy() || !vodUrl.trim()"
+        >
+          {{ vodBusy() ? i18n.t().vodAnalyzing : i18n.t().vodAnalyzeBtn }}
+        </button>
+      </div>
+
+      @if (vodError()) {
+        <div class="badge badge-changes" style="margin-top: 10px; border-radius: 8px; padding: 6px 10px">
+          {{ vodError() }}
+        </div>
+      }
+
+      @if (vodResult(); as res) {
+        <div class="stack" style="margin-top: 14px">
+          @if (res.summary) {
+            <div class="muted" style="color: var(--text)">{{ res.summary }}</div>
+          }
+          @for (item of res.highlights; track item.startSeconds + '-' + item.title) {
+            <div
+              class="card-subtle row"
+              style="justify-content: space-between; align-items: center"
+            >
+              <div style="flex: 1; min-width: 240px">
+                <div class="row" style="gap: 8px; margin-bottom: 4px">
+                  <span class="badge badge-new">{{ item.timestampRange }}</span>
+                  <strong>{{ item.title }}</strong>
+                  <span class="badge">{{ item.confidenceLabel }}</span>
+                </div>
+                <div class="muted">{{ item.reason }}</div>
+              </div>
+              <button
+                type="button"
+                class="btn btn-sm btn-success"
+                (click)="createClipFromVod(item)"
+                [disabled]="vodMarkedKeys()[item.startSeconds + '-' + item.title] || channels().length === 0"
+              >
+                {{
+                  vodMarkedKeys()[item.startSeconds + '-' + item.title]
+                    ? i18n.t().vodCreatedClip
+                    : i18n.t().vodCreateClipBtn
+                }}
+              </button>
+            </div>
+          }
+        </div>
+      }
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content: space-between; margin-bottom: 14px">
+        <h3 class="section-title" style="margin: 0">{{ i18n.t().reviewQueueTitle }}</h3>
+        <button type="button" class="btn btn-sm" (click)="loadAll()">{{ i18n.t().refresh }}</button>
+      </div>
+
+      <div class="filter-pills" style="margin-bottom: 16px">
+        <button
+          type="button"
+          class="pill"
+          [class.active]="activeFilter() === 'ALL'"
+          (click)="activeFilter.set('ALL')"
+        >
+          {{ i18n.t().filterAll }} ({{ clips().length }})
+        </button>
+        <button
+          type="button"
+          class="pill"
+          [class.active]="activeFilter() === 'PendingReview'"
+          (click)="activeFilter.set('PendingReview')"
+        >
+          {{ i18n.t().filterPendingReview }} ({{ countByStatus('PendingReview') }})
+        </button>
+        <button
+          type="button"
+          class="pill"
+          [class.active]="activeFilter() === 'IN_PROGRESS'"
+          (click)="activeFilter.set('IN_PROGRESS')"
+        >
+          {{ i18n.t().filterWaitingEdit }} ({{ countInProgress() }})
+        </button>
+        <button
+          type="button"
+          class="pill"
+          [class.active]="activeFilter() === 'ChangesRequested'"
+          (click)="activeFilter.set('ChangesRequested')"
+        >
+          {{ i18n.t().filterChangesRequested }} ({{ countByStatus('ChangesRequested') }})
+        </button>
+        <button
+          type="button"
+          class="pill"
+          [class.active]="activeFilter() === 'Approved'"
+          (click)="activeFilter.set('Approved')"
+        >
+          {{ i18n.t().filterApproved }} ({{ countByStatus('Approved') }})
+        </button>
+      </div>
+
+      <div class="stack">
+        @for (clip of filteredClips(); track clip.id) {
+          <div class="card-subtle">
+            <div class="row" style="justify-content: space-between; margin-bottom: 12px">
+              <div>
+                <strong style="font-size: 16px">{{ clip.title }}</strong>
+                <div class="muted">
+                  {{ clip.channelName }} ({{ clip.platform }}) · {{ i18n.sourceLabel(clip.source) }} ·
+                  @if (clip.delaySeconds > 0) {
+                    {{ i18n.t().delayBadge.replace('{sec}', clip.delaySeconds.toString()) }} ·
+                  }
+                  {{ clip.createdAt | date: 'short' }}
+                </div>
+              </div>
+              <div class="row" style="gap: 6px">
+                @if (clip.aiStatus) {
+                  <span class="badge">
+                    ✨ {{ clip.aiStatus === 'Demo' ? i18n.t().aiBadgeDemo : i18n.t().aiBadgeLive }}
+                  </span>
+                }
+                <span class="badge" [ngClass]="statusBadgeClass(clip.status)">
+                  {{ i18n.statusLabel(clip.status) }}
+                </span>
               </div>
             </div>
-            <span class="badge">{{ clip.status }}</span>
-          </div>
 
-          <div class="grid-2">
-            <div>
-              <div class="muted" style="margin-bottom: 4px">Raw Clip (OBS)</div>
-              @if (clip.hasRawClip) {
-                <video
-                  #rawVideo
-                  class="clip-player"
-                  controls
-                  [src]="api.mediaUrl(clip.id, 'raw')"
-                ></video>
-              } @else {
-                <p class="muted">Timestamp marked (waiting for OBS companion or manual attach).</p>
-                <div class="row">
-                  <input
-                    type="file"
-                    accept=".mp4,.mov,.mkv,.webm"
-                    (change)="onAttachFileSelected(clip.id, $event)"
-                  />
-                  <button
-                    class="btn btn-primary"
-                    (click)="attachRawClip(clip.id)"
-                    [disabled]="!attachFiles[clip.id] || attachingId() === clip.id"
+            @if (clip.aiTitle || clip.aiCutOffWarning || clip.aiReviewCheck) {
+              <div
+                class="card-subtle"
+                style="margin-bottom: 12px; border-color: rgba(139, 92, 246, 0.4)"
+              >
+                @if (clip.aiTitle) {
+                  <div class="row" style="justify-content: space-between; margin-bottom: 4px">
+                    <div>
+                      <strong>✨ {{ clip.aiTitle }}</strong>
+                      @if (clip.aiTrimStartSeconds !== null && clip.aiTrimStartSeconds !== undefined && clip.aiTrimEndSeconds !== null && clip.aiTrimEndSeconds !== undefined) {
+                        <span class="badge badge-new" style="margin-left: 8px">
+                          ✂️ {{ i18n.t().aiBestTrim }}: {{ formatTime(clip.aiTrimStartSeconds) }} – {{ formatTime(clip.aiTrimEndSeconds) }}
+                        </span>
+                      }
+                    </div>
+                    @if (clip.hasSubtitles) {
+                      <a
+                        class="btn btn-sm"
+                        [href]="api.subtitlesUrl(clip.id)"
+                        target="_blank"
+                        download
+                      >
+                        📝 {{ i18n.t().downloadSrtBtn }}
+                      </a>
+                    }
+                  </div>
+                }
+                @if (clip.aiHookSummary) {
+                  <div class="muted" style="white-space: pre-line; color: var(--text); margin-bottom: 4px">
+                    {{ clip.aiHookSummary }}
+                  </div>
+                }
+                @if (clip.aiCutOffWarning) {
+                  <div
+                    class="badge badge-changes"
+                    style="border-radius: 8px; padding: 6px 10px; display: block; margin-top: 6px"
                   >
-                    {{ attachingId() === clip.id ? 'Attaching...' : 'Attach Raw Clip' }}
-                  </button>
-                </div>
-              }
-            </div>
-
-            <div>
-              <div class="muted" style="margin-bottom: 4px">Edited Reel/Short (Review)</div>
-              @if (clip.hasEditedClip) {
-                <video
-                  #editedVideo
-                  class="clip-player"
-                  controls
-                  [src]="api.mediaUrl(clip.id, 'edited')"
-                ></video>
-                <div class="row" style="margin-top: 8px">
-                  <button
-                    class="btn btn-success"
-                    (click)="setStatus(clip.id, 'Approved')"
+                    {{ clip.aiCutOffWarning }}
+                  </div>
+                }
+                @if (clip.aiReviewCheck; as check) {
+                  <div
+                    style="margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border)"
                   >
-                    Approve
-                  </button>
-                  <button
-                    class="btn btn-warning"
-                    (click)="setStatus(clip.id, 'ChangesRequested')"
-                  >
-                    Request Changes
-                  </button>
-                </div>
-              } @else {
-                <p class="muted">Waiting for editor to upload final 9:16 edit.</p>
-              }
-            </div>
-          </div>
-
-          <div style="margin-top: 12px">
-            <div class="muted">Timestamped Review Notes ({{ clip.comments.length }})</div>
-            @for (c of clip.comments; track c.id) {
-              <div class="muted" style="margin-top: 4px">
-                [{{ formatTime(c.videoTimestampSeconds) }}]
-                <strong>{{ c.authorName }}:</strong> {{ c.body }}
+                    <div class="row" style="gap: 6px; margin-bottom: 4px">
+                      <span class="badge badge-approved">🤖 {{ i18n.t().aiPreCheckTitle }}</span>
+                      <span class="badge">{{ i18n.t().aiSafeZone }}: {{ check.safeZoneStatus }}</span>
+                      <span class="badge">{{ i18n.t().aiHookStrength }}: {{ check.hookStrength }}</span>
+                      <span class="badge">{{ i18n.t().aiAudioClarity }}: {{ check.audioClarity }}</span>
+                    </div>
+                    <div class="muted" style="color: var(--text); font-size: 12.5px">
+                      {{ check.overallNote }}
+                    </div>
+                  </div>
+                }
               </div>
             }
-            <div class="row" style="margin-top: 8px">
-              <input
-                class="input"
-                style="max-width: 110px"
-                type="number"
-                min="0"
-                placeholder="Sec"
-                [(ngModel)]="commentSeconds[clip.id]"
-              />
-              <input
-                class="input"
-                style="flex: 1; min-width: 200px"
-                placeholder="Add review feedback (e.g. Make subtitle bigger at 0:12)"
-                [(ngModel)]="commentDrafts[clip.id]"
-              />
-              <button class="btn" (click)="addComment(clip.id)">Add Note</button>
+
+            <div class="grid-2">
+              <div>
+                <div class="field-label">{{ i18n.t().rawClipTitle }}</div>
+                @if (clip.hasRawClip) {
+                  <video
+                    #rawVideo
+                    class="clip-player"
+                    controls
+                    [src]="api.mediaUrl(clip.id, 'raw')"
+                  ></video>
+                } @else {
+                  <div class="empty-box muted">
+                    <p style="margin-top: 0">{{ i18n.t().waitingRawClip }}</p>
+                    <div class="row" style="justify-content: center">
+                      <input
+                        type="file"
+                        accept=".mp4,.mov,.mkv,.webm"
+                        (change)="onAttachFileSelected(clip.id, $event)"
+                      />
+                      <button
+                        type="button"
+                        class="btn btn-primary btn-sm"
+                        (click)="attachRawClip(clip.id)"
+                        [disabled]="!attachFiles[clip.id] || attachingId() === clip.id"
+                      >
+                        {{ attachingId() === clip.id ? i18n.t().attaching : i18n.t().attachRawBtn }}
+                      </button>
+                    </div>
+                  </div>
+                }
+              </div>
+
+              <div>
+                <div class="field-label">{{ i18n.t().editedClipTitle }}</div>
+                @if (clip.hasEditedClip) {
+                  <video
+                    #editedVideo
+                    class="clip-player"
+                    controls
+                    [src]="api.mediaUrl(clip.id, 'edited')"
+                  ></video>
+                  <div class="row" style="margin-top: 10px">
+                    <button
+                      type="button"
+                      class="btn btn-success"
+                      (click)="setStatus(clip.id, 'Approved')"
+                    >
+                      {{ i18n.t().approveBtn }}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-warning"
+                      (click)="setStatus(clip.id, 'ChangesRequested')"
+                    >
+                      {{ i18n.t().requestChangesBtn }}
+                    </button>
+                  </div>
+                } @else {
+                  <div class="empty-box muted">
+                    {{ i18n.t().waitingEditedClip }}
+                  </div>
+                }
+              </div>
+            </div>
+
+            <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border)">
+              <div class="field-label">
+                {{ i18n.t().reviewNotesTitle }} ({{ clip.comments.length }})
+              </div>
+              @for (c of clip.comments; track c.id) {
+                <div class="muted" style="margin-top: 4px; color: var(--text)">
+                  <span class="badge" style="margin-right: 6px">{{ formatTime(c.videoTimestampSeconds) }}</span>
+                  <strong>{{ c.authorName }}:</strong> {{ c.body }}
+                </div>
+              }
+              <div class="row" style="margin-top: 10px">
+                <input
+                  class="input"
+                  style="max-width: 96px"
+                  type="number"
+                  min="0"
+                  [placeholder]="i18n.t().secondsPlaceholder"
+                  [(ngModel)]="commentSeconds[clip.id]"
+                />
+                @if (clip.hasEditedClip || clip.hasRawClip) {
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    (click)="captureVideoTime(clip.id, clip.id)"
+                  >
+                    ⏱ {{ i18n.t().useVideoTime }}
+                  </button>
+                }
+                <input
+                  class="input"
+                  style="flex: 1; min-width: 200px"
+                  [placeholder]="i18n.t().notePlaceholder"
+                  [(ngModel)]="commentDrafts[clip.id]"
+                />
+                <button type="button" class="btn" (click)="addComment(clip.id)">
+                  {{ i18n.t().addNoteBtn }}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      } @empty {
-        <p class="muted">No clips yet. Upload a clip or mark a highlight from the Mod page.</p>
-      }
+        } @empty {
+          <div class="empty-box muted">{{ i18n.t().noClipsStreamer }}</div>
+        }
+      </div>
     </div>
   `,
 })
 export class StreamerDashboardComponent implements OnInit {
   readonly api = inject(StreamClipApiService);
+  readonly i18n = inject(I18nService);
   private readonly hub = inject(StreamHubService);
   private readonly destroyRef = inject(DestroyRef);
+
+  readonly statusBadgeClass = statusBadgeClass;
 
   readonly channels = signal<ChannelDto[]>([]);
   readonly sessions = signal<Array<SessionDto & { label: string }>>([]);
   readonly clips = signal<ClipItemDto[]>([]);
+  readonly activeFilter = signal<StreamerFilter>('ALL');
+  readonly showAddChannel = signal(false);
   readonly busy = signal(false);
   readonly attachingId = signal<string | null>(null);
   readonly copiedKey = signal<string | null>(null);
   readonly statusMessage = signal('');
+
+  vodUrl = '';
+  readonly vodBusy = signal(false);
+  readonly vodError = signal('');
+  readonly vodResult = signal<AnalyzeVodResponseDto | null>(null);
+  readonly vodMarkedKeys = signal<Record<string, boolean>>({});
+
+  readonly filteredClips = computed(() => {
+    const filter = this.activeFilter();
+    const list = this.clips();
+    if (filter === 'ALL') return list;
+    if (filter === 'IN_PROGRESS') {
+      return list.filter((c) => c.status === 'New' || c.status === 'Claimed' || c.status === 'Editing');
+    }
+    return list.filter((c) => c.status === filter);
+  });
 
   newChannelName = '';
   newChannelPlatform: StreamPlatform = 'YouTube';
@@ -274,6 +546,16 @@ export class StreamerDashboardComponent implements OnInit {
           )
         );
       });
+  }
+
+  countByStatus(status: ClipStatus): number {
+    return this.clips().filter((c) => c.status === status).length;
+  }
+
+  countInProgress(): number {
+    return this.clips().filter(
+      (c) => c.status === 'New' || c.status === 'Claimed' || c.status === 'Editing'
+    ).length;
   }
 
   loadAll(): void {
@@ -324,6 +606,7 @@ export class StreamerDashboardComponent implements OnInit {
       .subscribe({
         next: (channel) => {
           this.newChannelName = '';
+          this.showAddChannel.set(false);
           this.api
             .createSession({
               channelId: channel.id,
@@ -370,7 +653,7 @@ export class StreamerDashboardComponent implements OnInit {
       return;
     }
     this.busy.set(true);
-    this.statusMessage.set('Uploading raw clip...');
+    this.statusMessage.set(this.i18n.t().uploadingRaw);
     this.api
       .uploadRawClip(this.selectedSessionId, this.selectedRawFile, this.uploadTitle)
       .subscribe({
@@ -378,18 +661,26 @@ export class StreamerDashboardComponent implements OnInit {
           this.busy.set(false);
           this.uploadTitle = '';
           this.selectedRawFile = null;
-          this.statusMessage.set('Uploaded! Editor can now preview and download it.');
+          this.statusMessage.set(this.i18n.t().uploadSuccess);
           this.loadAll();
         },
         error: () => {
           this.busy.set(false);
-          this.statusMessage.set('Upload failed. Check file size/format and API connection.');
+          this.statusMessage.set(this.i18n.t().uploadFailed);
         },
       });
   }
 
   setStatus(clipId: string, status: ClipStatus): void {
     this.api.updateStatus(clipId, status).subscribe(() => this.loadAll());
+  }
+
+  captureVideoTime(clipId: string, _key: string): void {
+    const players = Array.from(document.querySelectorAll<HTMLVideoElement>('video.clip-player'))
+      .filter((v) => v.src.includes(clipId));
+    const edited = players.find((v) => v.src.includes('/media/edited') && v.currentTime > 0);
+    const active = edited ?? players.find((v) => v.currentTime > 0) ?? players[0];
+    this.commentSeconds[clipId] = active ? Math.floor(active.currentTime) : 0;
   }
 
   addComment(clipId: string): void {
@@ -424,5 +715,56 @@ export class StreamerDashboardComponent implements OnInit {
     const mins = Math.floor(totalSeconds / 60);
     const secs = totalSeconds % 60;
     return `${mins}:${secs.toString().padStart(2, '0')}`;
+  }
+
+  analyzeVod(): void {
+    const url = this.vodUrl.trim();
+    if (!url) {
+      return;
+    }
+
+    this.vodBusy.set(true);
+    this.vodError.set('');
+    this.vodMarkedKeys.set({});
+
+    this.api
+      .analyzeYoutubeVod({
+        youTubeUrl: url,
+        companionKey: this.channels()[0]?.companionKey,
+        language: this.i18n.lang(),
+      })
+      .subscribe({
+        next: (res) => {
+          this.vodBusy.set(false);
+          this.vodResult.set(res);
+        },
+        error: (err) => {
+          this.vodBusy.set(false);
+          this.vodError.set(err?.error?.error || this.i18n.t().vodErrorInvalid);
+        },
+      });
+  }
+
+  createClipFromVod(item: VodHighlightSuggestionDto): void {
+    const companionKey = this.channels()[0]?.companionKey;
+    if (!companionKey) {
+      return;
+    }
+
+    const key = `${item.startSeconds}-${item.title}`;
+    this.api
+      .markHighlight({
+        companionKey,
+        title: `${item.title} (${item.timestampRange})`,
+        source: 'ManualUpload',
+        offsetSeconds: item.startSeconds,
+        delaySeconds: 0,
+      })
+      .subscribe({
+        next: () => {
+          this.vodMarkedKeys.update((curr) => ({ ...curr, [key]: true }));
+          this.loadAll();
+        },
+      });
   }
 }

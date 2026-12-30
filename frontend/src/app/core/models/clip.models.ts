@@ -66,6 +66,36 @@ export interface ReviewCommentDto {
   createdAt: string;
 }
 
+export interface AiReviewCheckDto {
+  safeZoneStatus: 'Pass' | 'Warn' | 'Check' | string;
+  safeZoneNote: string;
+  hookStrength: 'Strong' | 'Moderate' | 'NeedsBoost' | string;
+  hookNote: string;
+  audioClarity: 'Clear' | 'CheckLevels' | string;
+  audioNote: string;
+  overallNote: string;
+  isDemoMode: boolean;
+  modelUsed: string;
+  checkedAt: string;
+}
+
+export interface VodHighlightSuggestionDto {
+  startSeconds: number;
+  endSeconds: number;
+  timestampRange: string;
+  title: string;
+  reason: string;
+  confidenceLabel: string;
+}
+
+export interface AnalyzeVodResponseDto {
+  youTubeUrl: string;
+  isDemoMode: boolean;
+  modelUsed: string;
+  summary: string;
+  highlights: VodHighlightSuggestionDto[];
+}
+
 export interface ClipItemDto {
   id: string;
   streamSessionId: string;
@@ -76,9 +106,19 @@ export interface ClipItemDto {
   source: TriggerSource;
   status: ClipStatus;
   offsetSeconds: number;
+  delaySeconds: number;
   hasRawClip: boolean;
   hasEditedClip: boolean;
   fileSizeBytes: number;
+  aiTitle?: string | null;
+  aiTrimStartSeconds?: number | null;
+  aiTrimEndSeconds?: number | null;
+  aiHookSummary?: string | null;
+  hasSubtitles: boolean;
+  aiCutOffWarning?: string | null;
+  aiReviewCheck?: AiReviewCheckDto | null;
+  aiStatus?: string | null;
+  aiAnalyzedAt?: string | null;
   createdAt: string;
   comments: ReviewCommentDto[];
 }

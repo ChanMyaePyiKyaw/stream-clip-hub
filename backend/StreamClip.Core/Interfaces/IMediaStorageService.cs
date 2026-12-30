@@ -6,4 +6,5 @@ public interface IMediaStorageService
     Task<string> SaveClipAsync(Stream content, string fileName, CancellationToken cancellationToken = default);
     Stream? OpenRead(string storageKey);
     bool Exists(string storageKey);
+    string? GetLocalFilePath(string storageKey);
 }
