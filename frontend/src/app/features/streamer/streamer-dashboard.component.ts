@@ -89,28 +89,109 @@ type StreamerFilter = 'ALL' | 'PendingReview' | 'ChangesRequested' | 'Approved' 
                   </button>
                 </div>
 
-                <div class="row" style="margin-top: 10px">
-                  <span
-                    class="badge"
-                    [style.borderColor]="ch.isCompanionOnline ? 'rgba(16, 185, 129, 0.5)' : 'var(--border)'"
-                  >
-                    <span class="dot" [class.dot-online]="ch.isCompanionOnline"></span>
-                    {{ ch.isCompanionOnline ? i18n.t().companionOnline : i18n.t().companionOffline }}
-                  </span>
-                  @if (ch.isCompanionOnline) {
+                <div class="row" style="margin-top: 10px; justify-content: space-between">
+                  <div class="row">
                     <span
                       class="badge"
-                      [style.borderColor]="ch.obsConnected ? 'rgba(16, 185, 129, 0.5)' : 'rgba(245, 158, 11, 0.5)'"
+                      [style.borderColor]="ch.isCompanionOnline ? 'rgba(16, 185, 129, 0.5)' : 'var(--border)'"
                     >
-                      <span
-                        class="dot"
-                        [class.dot-online]="ch.obsConnected"
-                        [class.dot-warn]="!ch.obsConnected"
-                      ></span>
-                      {{ ch.obsConnected ? i18n.t().obsConnected : i18n.t().obsSimulated }}
+                      <span class="dot" [class.dot-online]="ch.isCompanionOnline"></span>
+                      {{ ch.isCompanionOnline ? i18n.t().companionOnline : i18n.t().companionOffline }}
                     </span>
-                  }
+                    @if (ch.isCompanionOnline) {
+                      <span
+                        class="badge"
+                        [style.borderColor]="ch.obsConnected ? 'rgba(16, 185, 129, 0.5)' : 'rgba(245, 158, 11, 0.5)'"
+                      >
+                        <span
+                          class="dot"
+                          [class.dot-online]="ch.obsConnected"
+                          [class.dot-warn]="!ch.obsConnected"
+                        ></span>
+                        {{ ch.obsConnected ? i18n.t().obsConnected : i18n.t().obsSimulated }}
+                      </span>
+                    }
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    (click)="toggleCompanionSetup(ch.id)"
+                  >
+                    {{
+                      openSetupChannelId() === ch.id
+                        ? i18n.t().companionSetupHide
+                        : i18n.t().companionSetupBtn
+                    }}
+                  </button>
                 </div>
+
+                @if (openSetupChannelId() === ch.id) {
+                  <div
+                    class="card-subtle stack"
+                    style="margin-top: 12px; border-color: rgba(59, 130, 246, 0.45); font-size: 13px"
+                  >
+                    <strong>{{ i18n.t().companionSetupTitle }}</strong>
+
+                    <div>
+                      <div style="font-weight: 600; color: #93c5fd; margin-bottom: 4px">
+                        {{ i18n.t().companionObsStepTitle }}
+                      </div>
+                      <ul style="margin: 0; padding-left: 18px; display: grid; gap: 4px">
+                        <li>{{ i18n.t().companionObsStep1 }}</li>
+                        <li>{{ i18n.t().companionObsStep2 }}</li>
+                        <li>{{ i18n.t().companionObsStep3 }}</li>
+                      </ul>
+                    </div>
+
+                    <div>
+                      <div style="font-weight: 600; color: #c4b5fd; margin-bottom: 4px">
+                        {{ i18n.t().companionConfigStepTitle }}
+                      </div>
+                      <div class="muted" style="margin-bottom: 8px; color: var(--text)">
+                        {{ i18n.t().companionConfigHint }}
+                      </div>
+                      <div class="row" style="gap: 8px; margin-bottom: 8px">
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-primary"
+                          (click)="downloadCompanionConfig(ch.companionKey)"
+                        >
+                          {{ i18n.t().downloadConfigBtn }}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          (click)="copyKey(buildCompanionConfigJson(ch.companionKey), 'cfg-' + ch.id)"
+                        >
+                          {{ copiedKey() === 'cfg-' + ch.id ? i18n.t().copied : i18n.t().copyConfigBtn }}
+                        </button>
+                      </div>
+                      <pre
+                        style="margin: 0; padding: 10px; border-radius: 8px; background: rgba(0, 0, 0, 0.3); overflow-x: auto; font-size: 11.5px; line-height: 1.45"
+                      >{{ buildCompanionConfigJson(ch.companionKey) }}</pre>
+                    </div>
+
+                    <div>
+                      <div style="font-weight: 600; color: #6ee7b7; margin-bottom: 4px">
+                        {{ i18n.t().companionRunStepTitle }}
+                      </div>
+                      <div style="margin-bottom: 6px">{{ i18n.t().companionRunNormal }}</div>
+                      <div class="muted" style="margin-bottom: 4px">{{ i18n.t().companionRunSimLabel }}</div>
+                      <div class="row" style="gap: 8px">
+                        <code
+                          style="flex: 1; padding: 6px 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.3); font-size: 11.5px; word-break: break-all"
+                        >{{ buildCompanionCliCommand(ch.companionKey) }}</code>
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          (click)="copyKey(buildCompanionCliCommand(ch.companionKey), 'cli-' + ch.id)"
+                        >
+                          {{ copiedKey() === 'cli-' + ch.id ? i18n.t().copied : i18n.t().copy }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                }
               </div>
             }
           </div>
@@ -536,6 +617,7 @@ export class StreamerDashboardComponent implements OnInit {
   readonly uploadProgress = signal<number | null>(null);
   readonly attachingId = signal<string | null>(null);
   readonly copiedKey = signal<string | null>(null);
+  readonly openSetupChannelId = signal<string | null>(null);
   readonly statusMessage = signal('');
 
   vodUrl = '';
@@ -760,14 +842,54 @@ export class StreamerDashboardComponent implements OnInit {
       });
   }
 
-  copyKey(key: string): void {
-    void navigator.clipboard?.writeText(key);
-    this.copiedKey.set(key);
+  copyKey(value: string, labelId: string = value): void {
+    void navigator.clipboard?.writeText(value);
+    this.copiedKey.set(labelId);
     setTimeout(() => {
-      if (this.copiedKey() === key) {
+      if (this.copiedKey() === labelId) {
         this.copiedKey.set(null);
       }
     }, 1500);
+  }
+
+  toggleCompanionSetup(channelId: string): void {
+    this.openSetupChannelId.update((curr) => (curr === channelId ? null : channelId));
+  }
+
+  buildCompanionConfigJson(companionKey: string): string {
+    return JSON.stringify(
+      {
+        Companion: {
+          ApiBaseUrl: this.api.apiOrigin,
+          CompanionKey: companionKey,
+          ObsWebSocketUrl: 'ws://localhost:4455',
+          ObsPassword: '',
+          SimulateWhenObsOffline: false,
+          ReplaySaveTimeoutSeconds: 20,
+          DefaultDelaySeconds: 10,
+          DefaultPreBufferSeconds: 90,
+          DefaultPostBufferSeconds: 15,
+          PreferRecordingSlice: false,
+        },
+      },
+      null,
+      2
+    );
+  }
+
+  buildCompanionCliCommand(companionKey: string): string {
+    return `StreamClip.Companion.exe --api=${this.api.apiOrigin} --key=${companionKey} --simulate`;
+  }
+
+  downloadCompanionConfig(companionKey: string): void {
+    const json = this.buildCompanionConfigJson(companionKey);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'appsettings.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   formatTime(totalSeconds: number): string {
